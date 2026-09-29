@@ -554,6 +554,162 @@ class SnifferEngine:
         self.log_cb(f"扫描完毕！综合引擎共捕获到 {len(results)} 个潜在资源。")
         return results
 
+    def sniff_live_room_visible(self, room_url: str, stream_found_cb, timeout_sec: int = 60):
+        """
+        有界面直播嗅探器（绕过反无头检测）：
+        1. 用真实有界面 Chromium 打开直播间（非无头，绕过反Bot检测）
+        2. CDP 全程监听网络请求，自动捕获 m3u8/mp4 流媒体 URL
+        3. 一旦捕获到流，立即调用 stream_found_cb(url, referer) 回调
+        4. 捕获成功后自动关闭浏览器
+        用于 headless 模式无法触发流媒体的场景（如 yelive.tv 等）
+        """
+        import threading, time
+
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            stream_found_cb(None, "未安装 playwright")
+            return
+
+        found = [None]  # 线程间共享结果
+        STREAM_EXTS = ['.m3u8', '.mp4', '.flv', '.f4v', '.webm']
+        STREAM_KEYS = ['/hls/', '/live/', 'm3u8', '/stream', '/play/', '/vod/',
+                       'video/', 'media/', 'playlist', 'manifest']
+
+        def _is_media(url: str) -> bool:
+            u = url.lower().split('?')[0]
+            if any(u.endswith(e) for e in STREAM_EXTS):
+                return True
+            u_full = url.lower()
+            if any(k in u_full for k in STREAM_KEYS) and 'http' in u_full:
+                # 额外排除静态资源
+                if any(u.endswith(e) for e in ['.js', '.css', '.png', '.jpg', '.gif', '.woff', '.ico', '.svg']):
+                    return False
+                return True
+            return False
+
+        def _browser_worker():
+            try:
+                with sync_playwright() as p:
+                    self.log_cb("🌐 [有界面模式] 正在启动真实浏览器（绕过反无头检测）...")
+                    browser = p.chromium.launch(
+                        headless=False,
+                        args=[
+                            '--no-sandbox',
+                            '--disable-blink-features=AutomationControlled',
+                            '--disable-infobars',
+                            '--window-size=1280,720',
+                        ]
+                    )
+                    context = browser.new_context(
+                        user_agent=self.headers["User-Agent"],
+                        viewport={"width": 1280, "height": 720},
+                        locale="zh-CN",
+                        ignore_https_errors=True,
+                    )
+                    # 注入篡改猴 Hook（抹除 webdriver 特征）
+                    context.add_init_script(monkey_runtime.get_core_hook_script())
+
+                    page = context.new_page()
+
+                    def on_request(req):
+                        u = req.url
+                        if found[0]:
+                            return
+                        if _is_media(u):
+                            self.log_cb(f"🎯 [有界面CDP捕获] 捕获到流媒体：{u[:80]}")
+                            found[0] = (u, room_url)
+
+                    def on_response(resp):
+                        u = resp.url
+                        if found[0]:
+                            return
+                        ct = resp.headers.get("content-type", "").lower()
+                        if "mpegurl" in ct or "video/" in ct:
+                            self.log_cb(f"🎯 [响应头识别] 捕获到流媒体：{u[:80]}")
+                            found[0] = (u, room_url)
+                        # 从 JSON 响应中挖掘流媒体 URL
+                        if "json" in ct:
+                            try:
+                                text = resp.text()
+                                if any(e in text for e in ['.m3u8', 'streamUrl', 'hlsUrl', 'playUrl']):
+                                    import re as _re
+                                    hits = _re.findall(
+                                        r'https?://[^\s"\'<>]+\.(?:m3u8|mp4|flv)[^\s"\'<>]*', text)
+                                    for h in hits:
+                                        if not found[0]:
+                                            found[0] = (h.replace(r'\/', '/'), room_url)
+                            except Exception:
+                                pass
+
+                    page.on("request", on_request)
+                    page.on("response", on_response)
+
+                    self.log_cb(f"📺 正在打开直播间：{room_url}")
+                    try:
+                        page.goto(room_url, wait_until="domcontentloaded", timeout=15000)
+                    except Exception:
+                        pass
+
+                    # 自动击穿年龄门禁
+                    try:
+                        for sel in ['.btn-visitors-agreement-accept', '.age-gate-accept',
+                                    'button[class*="accept"]', 'button[class*="agree"]',
+                                    '.modal button', '[data-role="agree"]']:
+                            try:
+                                if page.is_visible(sel, timeout=2000):
+                                    page.click(sel)
+                                    page.wait_for_timeout(1500)
+                                    break
+                            except Exception:
+                                pass
+                    except Exception:
+                        pass
+
+                    # 自动尝试点击播放按钮
+                    PLAY_SELECTORS = [
+                        'video', '.play', '.vjs-big-play-button', '.dplayer-play-icon',
+                        'button[aria-label="Play"]', 'button[class*="play"]',
+                        '.xgplayer-play', '.art-state-play', '[class*="play-btn"]',
+                        '[class*="player"] button', '.btn-play', 'button.start',
+                    ]
+                    for sel in PLAY_SELECTORS:
+                        try:
+                            if found[0]:
+                                break
+                            if page.is_visible(sel, timeout=1000):
+                                page.click(sel, timeout=1000)
+                                page.wait_for_timeout(2000)
+                        except Exception:
+                            pass
+
+                    # 等待流媒体出现（最多 timeout_sec 秒）
+                    deadline = time.time() + timeout_sec
+                    while not found[0] and time.time() < deadline:
+                        time.sleep(0.5)
+                        # 从 Monkey Hook 缓存读取（捕获 JS 内存中的流）
+                        try:
+                            cache = page.evaluate("() => window.__MONKEY_STREAM_CACHE__ || []")
+                            for item in (cache or []):
+                                url = item.get("url", "")
+                                if url.startswith("http") and _is_media(url) and not found[0]:
+                                    found[0] = (url, room_url)
+                                    break
+                        except Exception:
+                            pass
+
+                    browser.close()
+
+                    if found[0]:
+                        stream_found_cb(found[0][0], found[0][1])
+                    else:
+                        stream_found_cb(None, "超时未捕获到流媒体，该主播可能不在线或需要付费")
+            except Exception as e:
+                stream_found_cb(None, str(e))
+
+        t = threading.Thread(target=_browser_worker, daemon=True)
+        t.start()
+
     def analyze_with_playwright(self, target_url: str):
         """现代动态网站/SPA/MSE 深度嗅探：真实调遣无头 Chromium 进行 CDP 网络底层监听与交互触发"""
         self.log_cb(f"=== 启动 CDP 底层网络抓包引擎: {target_url} ===")

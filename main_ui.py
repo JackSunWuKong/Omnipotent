@@ -2182,7 +2182,7 @@ class MainWindow(QMainWindow):
         pd_layout.setContentsMargins(20, 16, 20, 16)
         pd_layout.setSpacing(10)
 
-        pd_title = QLabel("📡 正在启动 Chromium 并进入直播间嗅探...")
+        pd_title = QLabel("📡 正在用真实浏览器进入直播间嗅探（请稍候）...")
         pd_title.setStyleSheet("font-size: 14px; font-weight: bold; color: #58a6ff;")
         pd_layout.addWidget(pd_title)
 
@@ -2209,34 +2209,31 @@ class MainWindow(QMainWindow):
         log_q = _queue.Queue()
 
         _STEP_LABELS = [
-            "⏳ 第1步：启动无头浏览器（约5-10秒）",
+            "⏳ 第1步：启动真实浏览器（约5-10秒）",
             "⏳ 第2步：打开直播间页面...",
             "⏳ 第3步：注入嗅探脚本，等待流媒体加载...",
-            "⏳ 第4步：触发视频播放，捕获媒体请求...",
+            "⏳ 第4步：自动点击播放，捕获媒体流...",
             "⏳ 第5步：正在收集并过滤结果...",
         ]
 
         # ── 后台嗅探 Worker ────────────────────────────────
         def _sniff_worker():
             try:
-                step_msgs = iter(_STEP_LABELS[1:])
                 def _log(msg):
-                    log_q.put(("step", next(step_msgs, msg)))
+                    log_q.put(("step", msg))
+
                 engine = SnifferEngine(log_cb=_log)
-                results = engine.analyze_with_playwright(room_url)
-                if cancelled[0]:
-                    return
-                STREAM_EXTS = [".m3u8", ".mp4", ".flv", ".f4v", ".webm"]
-                stream_items = [
-                    r for r in results
-                    if r.get("category") in ("video_stream", "video")
-                    and any(r["url"].lower().split("?")[0].endswith(e) for e in STREAM_EXTS)
-                ]
-                if stream_items:
-                    best = stream_items[0]
-                    result_q.put(("found", best["url"], best.get("label", title)))
-                else:
-                    result_q.put(("failed", "Playwright 嗅探完成，但未捕获到任何媒体流 URL。"))
+
+                def _on_stream_found(stream_url, ref):
+                    if cancelled[0]:
+                        return
+                    if stream_url:
+                        result_q.put(("found", stream_url, title))
+                    else:
+                        result_q.put(("failed", ref))  # ref 此时是错误信息
+
+                # 使用有界面浏览器嗅探，绕过反无头Bot检测
+                engine.sniff_live_room_visible(room_url, _on_stream_found, timeout_sec=60)
             except Exception as e:
                 if not cancelled[0]:
                     result_q.put(("failed", str(e)))

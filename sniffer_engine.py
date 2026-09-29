@@ -597,8 +597,8 @@ class SnifferEngine:
                     # 过滤常见的占位/空白测试视频
                     if any(dummy in clean.lower() for dummy in ["empty", "blank", "pixel", "track.mp4", "ad.mp4"]):
                         return
-                    # 过滤单独的 ts 切片，避免成百上千个微小分片干扰主控 m3u8
-                    if ".ts?" in clean.lower() or clean.lower().endswith(".ts"):
+                    # 过滤单独的 ts / m4s 切片与 fMP4 初始化块，避免成百上千个微小分片干扰主控 m3u8
+                    if any(frag in clean.lower() for frag in [".ts?", ".ts", ".m4s", "init.mp4"]):
                         return
 
                     ext = default_ext or ("m3u8" if ".m3u8" in clean.lower() else ("mp4" if ".mp4" in clean.lower() else "flv"))
@@ -696,7 +696,7 @@ class SnifferEngine:
                                                     seen_urls.add(r_click)
                                                     results.append({
                                                         "url": r_click,
-                                                        "category": "video_stream",
+                                                        "category": "live_room",
                                                         "ext": "web",
                                                         "size": 0,
                                                         "label": f"🔒 [门票/收费直播间] 《{r_user}》: {clean_title}",
@@ -889,11 +889,11 @@ class SnifferEngine:
                                         display_name = (inner or tit).split('\n')[0].strip() or sub
                                         results.append({
                                             "url": h,
-                                            "category": "video_stream",
+                                            "category": "live_room",
                                             "ext": "web",
                                             "size": 0,
                                             "label": f"📡 [在线直播间] 《{display_name}》 实时互动",
-                                            "source_engine": "实时直播平台嗅探",
+                                            "source_engine": "实时直播间导航",
                                             "referer": target_url
                                         })
                                         m_added += 1

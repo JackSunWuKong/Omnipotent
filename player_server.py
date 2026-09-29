@@ -146,14 +146,14 @@ class StreamProxyHandler(http.server.BaseHTTPRequestHandler):
                     rewritten = []
                     for line in lines:
                         line_s = line.strip()
-                        if line_s.startswith("#EXT-X-KEY:"):
-                            # 重写密钥 URI: URI="..."
-                            def _key_sub(match):
-                                key_uri = match.group(1)
-                                full_key = urllib.parse.urljoin(base_target, key_uri)
-                                proxy_key = f"{proxy_base}?url={urllib.parse.quote(full_key)}&ref={urllib.parse.quote(referer)}"
-                                return f'URI="{proxy_key}"'
-                            line = re.sub(r'URI="([^"]+)"', _key_sub, line)
+                        if line_s.startswith("#EXT-X-KEY:") or line_s.startswith("#EXT-X-MAP:"):
+                            # 重写密钥 URI 及 fMP4 初始化分片 MAP URI: URI="..."
+                            def _uri_sub(match):
+                                raw_uri = match.group(1)
+                                full_uri = urllib.parse.urljoin(base_target, raw_uri)
+                                proxy_uri = f"{proxy_base}?url={urllib.parse.quote(full_uri)}&ref={urllib.parse.quote(referer)}"
+                                return f'URI="{proxy_uri}"'
+                            line = re.sub(r'URI="([^"]+)"', _uri_sub, line)
                             rewritten.append(line)
                         elif line_s and not line_s.startswith("#"):
                             full_chunk = urllib.parse.urljoin(base_target, line_s)

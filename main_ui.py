@@ -1909,7 +1909,7 @@ class MainWindow(QMainWindow):
 
             btn_style_base = "font-weight: bold; padding: 4px 8px; border-radius: 3px; min-width: 75px; min-height: 24px;"
 
-            if "门票/收费直播间" in clean_name or (item.get("source_engine") == "收费直播识别"):
+            if item.get("category") == "live_room" or item.get("ext") == "web" or "直播间" in clean_name or (item.get("source_engine") in ["收费直播识别", "实时直播间导航"]):
                 view_room_btn = QPushButton("🔍 进房查看")
                 view_room_btn.setStyleSheet(f"background-color: #E65100; color: white; {btn_style_base}")
                 view_room_btn.clicked.connect(lambda checked, it=item: self.preview_resource_item(it))
@@ -2055,6 +2055,12 @@ class MainWindow(QMainWindow):
 
     def play_item_stream(self, stream_url: str, title: str, referer: str = ""):
         """用户点击【▶ 立即播放】或双击视频行：0.01秒弹出播放窗口并开启硬件加速"""
+        # 防呆容灾：如果误传入普通 HTML 网页链接（如直播间主页），转为打开沉浸式全景预览，避免原生解码器报 Failed to load media
+        clean_u = stream_url.lower().split("?")[0]
+        if not any(clean_u.endswith(ext) for ext in [".m3u8", ".mp4", ".flv", ".f4v", ".webm", ".mkv", ".ts", ".mp3", ".aac", ".m4a"]) and not any(k in clean_u for k in ["/hls/", "/live/", "m3u8", "master"]):
+            self.preview_resource_item({"url": stream_url, "label": title, "category": "live_room", "ext": "web", "referer": referer})
+            return
+
         self.append_log(tr("log_open_player", title=title))
         dialog = EmbeddedPlayerDialog(stream_url, title=title, referer=referer, parent=self)
         dialog.exec_()
@@ -2119,7 +2125,9 @@ class MainWindow(QMainWindow):
         data = chk_item.data(Qt.UserRole)
         if not data:
             return
-        if data.get("category") in ["video", "video_stream", "audio"]:
+        if data.get("category") == "live_room" or data.get("ext") == "web":
+            self.preview_resource_item(data)
+        elif data.get("category") in ["video", "video_stream", "audio"]:
             url = data["url"]
             title = self.table.item(row, 1).text() if self.table.item(row, 1) else "视频"
             referer = data.get("referer", "")

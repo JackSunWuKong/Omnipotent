@@ -598,7 +598,9 @@ class SnifferEngine:
                     if any(dummy in clean.lower() for dummy in ["empty", "blank", "pixel", "track.mp4", "ad.mp4"]):
                         return
                     # 过滤单独的 ts / m4s 切片与 fMP4 初始化块，避免成百上千个微小分片干扰主控 m3u8
-                    if any(frag in clean.lower() for frag in [".ts?", ".ts", ".m4s", "init.mp4"]):
+                    # 注意：.ts 必须精确匹配结尾，避免误过滤含 .ts 字母的正常路径（如 /artists）
+                    _cl = clean.lower().split("?")[0]
+                    if _cl.endswith(".ts") or _cl.endswith(".m4s") or "init.mp4" in _cl or ".ts?" in clean.lower():
                         return
 
                     ext = default_ext or ("m3u8" if ".m3u8" in clean.lower() else ("mp4" if ".mp4" in clean.lower() else "flv"))

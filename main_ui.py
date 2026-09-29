@@ -1909,12 +1909,16 @@ class MainWindow(QMainWindow):
 
             btn_style_base = "font-weight: bold; padding: 4px 8px; border-radius: 3px; min-width: 75px; min-height: 24px;"
 
-            if item.get("category") == "live_room" or item.get("ext") == "web" or "直播间" in clean_name or (item.get("source_engine") in ["收费直播识别", "实时直播间导航"]):
+            # live_room 采集到真实媒体流则直接播放；纯网页入口才进房查看
+            _is_stream_url = any(item["url"].lower().split("?")[0].endswith(e)
+                                 for e in [".m3u8", ".mp4", ".flv", ".f4v", ".webm"])
+            _need_browser = (item.get("ext") == "web" or item.get("category") == "live_room") and not _is_stream_url
+            if _need_browser or ("直播间" in clean_name and not _is_stream_url):
                 view_room_btn = QPushButton("🔍 进房查看")
                 view_room_btn.setStyleSheet(f"background-color: #E65100; color: white; {btn_style_base}")
                 view_room_btn.clicked.connect(lambda checked, it=item: self.preview_resource_item(it))
                 btn_layout.addWidget(view_room_btn)
-            elif item["category"] in ["video", "video_stream", "audio"]:
+            elif item["category"] in ["video", "video_stream", "audio"] or (item.get("category") == "live_room" and _is_stream_url):
                 play_btn = QPushButton(tr("btn_play"))
                 play_btn.setStyleSheet(f"background-color: #00C853; color: white; {btn_style_base}")
                 play_btn.clicked.connect(lambda checked, url=item["url"], t=clean_name, ref=item.get("referer", ""): self.play_item_stream(url, t, ref))
@@ -2125,9 +2129,12 @@ class MainWindow(QMainWindow):
         data = chk_item.data(Qt.UserRole)
         if not data:
             return
-        if data.get("category") == "live_room" or data.get("ext") == "web":
+        _is_stream_url = any(data["url"].lower().split("?")[0].endswith(e)
+                             for e in [".m3u8", ".mp4", ".flv", ".f4v", ".webm"])
+        if (data.get("ext") == "web" or data.get("category") == "live_room") and not _is_stream_url:
             self.preview_resource_item(data)
-        elif data.get("category") in ["video", "video_stream", "audio"]:
+        elif data.get("category") in ["video", "video_stream", "audio"] or (
+                data.get("category") == "live_room" and _is_stream_url):
             url = data["url"]
             title = self.table.item(row, 1).text() if self.table.item(row, 1) else "视频"
             referer = data.get("referer", "")

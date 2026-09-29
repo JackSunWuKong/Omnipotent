@@ -2154,8 +2154,9 @@ class MainWindow(QMainWindow):
     def sniff_and_play_live_room(self, item: dict):
         """
         直播间一键播放：后台用 Playwright 自动嗅探真实流媒体，嗅探到后立即弹出播放器。
-        全程自动化，用户只需点一次播放按钮。
+        用 QTimer 轮询共享队列传递结果（避免 PyQt5 局部类信号跨线程失效问题）。
         """
+        import queue as _queue
         room_url = item.get("url", "")
         title = item.get("label", "直播间")
         referer = item.get("referer", room_url)
@@ -2165,86 +2166,131 @@ class MainWindow(QMainWindow):
             self.play_item_stream(room_url, title, referer)
             return
 
-        # 弹出嗅探进度对话框
+        # 共享结果队列：worker 写入，主线程 QTimer 读取
+        result_q = _queue.Queue()
+        cancelled = [False]
+
+        # ── 进度对话框 ──────────────────────────────────────
         progress_dlg = QDialog(self)
         progress_dlg.setWindowTitle("🔍 正在嗅探直播流...")
-        progress_dlg.resize(480, 140)
-        progress_dlg.setStyleSheet("QDialog { background-color: #0d1117; color: #c9d1d9; }")
-        progress_dlg.setWindowFlags(progress_dlg.windowFlags() & ~Qt.WindowCloseButtonHint)
+        progress_dlg.resize(500, 160)
+        progress_dlg.setStyleSheet(
+            "QDialog { background-color: #161b22; color: #c9d1d9; }"
+            "QLabel  { color: #c9d1d9; font-size: 13px; }"
+        )
         pd_layout = QVBoxLayout(progress_dlg)
-        pd_layout.setContentsMargins(20, 20, 20, 20)
-        pd_layout.setSpacing(12)
+        pd_layout.setContentsMargins(20, 16, 20, 16)
+        pd_layout.setSpacing(10)
 
-        pd_lbl = QLabel("📡 正在进入直播间并嗅探流媒体...\n" + room_url[:60] + "...")
-        pd_lbl.setStyleSheet("font-size: 13px; color: #58a6ff;")
+        pd_title = QLabel("📡 正在启动 Chromium 并进入直播间嗅探...")
+        pd_title.setStyleSheet("font-size: 14px; font-weight: bold; color: #58a6ff;")
+        pd_layout.addWidget(pd_title)
+
+        pd_lbl = QLabel("⏳ 第1步：启动无头浏览器（约5-10秒）")
         pd_lbl.setWordWrap(True)
         pd_layout.addWidget(pd_lbl)
 
         pd_bar = QProgressBar()
-        pd_bar.setRange(0, 0)  # 不定进度条
-        pd_bar.setStyleSheet("""
-            QProgressBar { border: 1px solid #30363d; border-radius: 4px; background: #161b22; height: 8px; }
-            QProgressBar::chunk { background: #00C853; border-radius: 3px; }
-        """)
+        pd_bar.setRange(0, 0)
+        pd_bar.setStyleSheet(
+            "QProgressBar { border:1px solid #30363d; border-radius:4px; background:#0d1117; height:8px; }"
+            "QProgressBar::chunk { background:#00C853; border-radius:3px; }"
+        )
         pd_layout.addWidget(pd_bar)
 
         pd_cancel = QPushButton("取消")
-        pd_cancel.setStyleSheet("background-color: #21262d; color: #c9d1d9; border: 1px solid #30363d; padding: 5px 16px; border-radius: 4px;")
-        pd_cancel.clicked.connect(progress_dlg.reject)
+        pd_cancel.setStyleSheet(
+            "background:#21262d; color:#c9d1d9; border:1px solid #30363d;"
+            " padding:5px 16px; border-radius:4px;"
+        )
         pd_layout.addWidget(pd_cancel, alignment=Qt.AlignRight)
 
-        self._sniff_cancelled = False
+        # ── 状态更新队列（worker → 主线程标签） ──────────────
+        log_q = _queue.Queue()
 
-        # 用信号传回结果，避免线程直接操作 UI
-        from PyQt5.QtCore import QObject, pyqtSignal as _sig
+        _STEP_LABELS = [
+            "⏳ 第1步：启动无头浏览器（约5-10秒）",
+            "⏳ 第2步：打开直播间页面...",
+            "⏳ 第3步：注入嗅探脚本，等待流媒体加载...",
+            "⏳ 第4步：触发视频播放，捕获媒体请求...",
+            "⏳ 第5步：正在收集并过滤结果...",
+        ]
 
-        class _SniffSignals(QObject):
-            found = _sig(str, str)   # stream_url, title
-            failed = _sig(str)       # error_msg
-
-        signals = _SniffSignals()
-
-        def _on_sniff_found(stream_url, t):
-            progress_dlg.accept()
-            self.play_item_stream(stream_url, t, referer)
-
-        def _on_sniff_failed(msg):
-            progress_dlg.accept()
-            QMessageBox.warning(self, "未找到直播流",
-                "嗅探超时或未检测到直播流。\n\n可能原因：\n• 该主播当前不在线\n• 需要付费才能观看\n• 网络连接问题\n\n" + msg)
-
-        signals.found.connect(_on_sniff_found)
-        signals.failed.connect(_on_sniff_failed)
-
+        # ── 后台嗅探 Worker ────────────────────────────────
         def _sniff_worker():
             try:
-                engine = SnifferEngine(log_cb=lambda msg: None)
+                step_msgs = iter(_STEP_LABELS[1:])
+                def _log(msg):
+                    log_q.put(("step", next(step_msgs, msg)))
+                engine = SnifferEngine(log_cb=_log)
                 results = engine.analyze_with_playwright(room_url)
-                if self._sniff_cancelled:
+                if cancelled[0]:
                     return
-                # 筛选视频流结果
-                stream_items = [r for r in results if r.get("category") in ("video_stream", "video", "live_room")
-                                and r.get("ext") != "web"
-                                and any(r["url"].lower().split("?")[0].endswith(e)
-                                        for e in [".m3u8", ".mp4", ".flv", ".f4v", ".webm"])]
+                STREAM_EXTS = [".m3u8", ".mp4", ".flv", ".f4v", ".webm"]
+                stream_items = [
+                    r for r in results
+                    if r.get("category") in ("video_stream", "video")
+                    and any(r["url"].lower().split("?")[0].endswith(e) for e in STREAM_EXTS)
+                ]
                 if stream_items:
                     best = stream_items[0]
-                    signals.found.emit(best["url"], best.get("label", title))
+                    result_q.put(("found", best["url"], best.get("label", title)))
                 else:
-                    signals.failed.emit("Playwright 嗅探完成但未捕获到媒体流 URL。")
+                    result_q.put(("failed", "Playwright 嗅探完成，但未捕获到任何媒体流 URL。"))
             except Exception as e:
-                if not self._sniff_cancelled:
-                    signals.failed.emit(str(e))
+                if not cancelled[0]:
+                    result_q.put(("failed", str(e)))
+
+        # ── QTimer 轮询结果（主线程安全） ────────────────────
+        poll_timer = QTimer(self)
+        poll_count = [0]
+        MAX_POLLS = 120  # 最多等60秒
+
+        def _poll():
+            # 更新步骤标签
+            while not log_q.empty():
+                kind, msg = log_q.get_nowait()
+                if kind == "step":
+                    pd_lbl.setText(msg)
+
+            poll_count[0] += 1
+            if poll_count[0] >= MAX_POLLS:
+                poll_timer.stop()
+                progress_dlg.accept()
+                QMessageBox.warning(self, "嗅探超时",
+                    "等待60秒仍未捕获到直播流。\n\n可能原因：\n• 该主播当前不在线\n• 需要付费才能观看\n• 网络连接问题")
+                return
+
+            if result_q.empty():
+                return
+
+            poll_timer.stop()
+            kind = result_q.queue[0][0]
+
+            if kind == "found":
+                _, stream_url, stream_title = result_q.get_nowait()
+                progress_dlg.accept()
+                self.append_log(f"✅ [嗅探成功] 捕获到直播流：{stream_url}")
+                self.play_item_stream(stream_url, stream_title, referer)
+            else:
+                _, err_msg = result_q.get_nowait()
+                progress_dlg.accept()
+                QMessageBox.warning(self, "未找到直播流",
+                    "嗅探完成，但未检测到直播流。\n\n可能原因：\n• 该主播当前不在线\n• 需要付费才能观看\n• 网络连接问题\n\n" + err_msg)
+
+        poll_timer.timeout.connect(_poll)
 
         def _on_cancel():
-            self._sniff_cancelled = True
+            cancelled[0] = True
+            poll_timer.stop()
+            progress_dlg.reject()
 
-        pd_cancel.clicked.disconnect()
         pd_cancel.clicked.connect(_on_cancel)
-        pd_cancel.clicked.connect(progress_dlg.reject)
 
-        t = threading.Thread(target=_sniff_worker, daemon=True)
-        t.start()
+        # 启动后台线程 + 轮询定时器
+        worker_thread = threading.Thread(target=_sniff_worker, daemon=True)
+        worker_thread.start()
+        poll_timer.start(500)  # 每0.5秒轮询一次
 
         self.append_log(f"🔍 [自动嗅探] 正在后台嗅探直播间：{room_url}")
         progress_dlg.exec_()

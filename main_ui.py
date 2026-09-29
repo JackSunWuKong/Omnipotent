@@ -528,6 +528,7 @@ class ResourcePreviewDialog(QDialog):
     image_loaded_signal = pyqtSignal(bytes)
     image_failed_signal = pyqtSignal()
     deep_sniff_finished_signal = pyqtSignal(list, str)  # 穿透捕获到的资源列表, 终点页面标题
+    live_stream_found_signal = pyqtSignal(str, str)     # 直播流URL, 流类型标签
 
     def __init__(self, resource_item: dict, parent=None):
         super().__init__(parent)
@@ -619,6 +620,23 @@ class ResourcePreviewDialog(QDialog):
         fb_layout.addWidget(self.btn_found_down)
         layout.addWidget(self.found_box)
 
+        # --- 直播流自动嗅探发现横条（进房后自动捕获到 m3u8 时显示）---
+        self.live_stream_box = QWidget()
+        self.live_stream_box.setVisible(False)
+        self.live_stream_box.setStyleSheet("background-color: #0d2137; border: 1px solid #1a73e8; border-radius: 6px; padding: 8px;")
+        ls_layout = QHBoxLayout(self.live_stream_box)
+        ls_layout.setContentsMargins(10, 6, 10, 6)
+
+        self.live_stream_lbl = QLabel("📡 已嗅探到直播流，可直接播放！")
+        self.live_stream_lbl.setStyleSheet("color: #4fc3f7; font-weight: bold; font-size: 13px;")
+        ls_layout.addWidget(self.live_stream_lbl, 1)
+
+        self.btn_play_live = QPushButton("▶ 立即播放直播")
+        self.btn_play_live.setStyleSheet("background-color: #00C853; color: white; font-weight: bold; padding: 5px 16px; border-radius: 4px; font-size: 13px;")
+        self.btn_play_live.clicked.connect(self._on_play_live_stream)
+        ls_layout.addWidget(self.btn_play_live)
+        layout.addWidget(self.live_stream_box)
+
         # 3. 底部操作按键栏
         btn_bar = QHBoxLayout()
         btn_bar.setContentsMargins(0, 4, 0, 0)
@@ -666,8 +684,11 @@ class ResourcePreviewDialog(QDialog):
         self.image_loaded_signal.connect(self._on_image_loaded)
         self.image_failed_signal.connect(self._on_image_failed)
         self.deep_sniff_finished_signal.connect(self._on_deep_sniff_finished)
+        self.live_stream_found_signal.connect(self._on_live_stream_found)
 
         self._best_download_item = self.item
+        self._live_stream_url = ""
+        self._sniff_timer = None
         self._init_preview_pipeline()
 
     def _init_preview_pipeline(self):
@@ -691,6 +712,10 @@ class ResourcePreviewDialog(QDialog):
 
             # 同时启动后台多层穿透跟踪（追踪多层重定向与真实隐藏下载附件）
             threading.Thread(target=self._deep_sniff_worker, args=(res_url,), daemon=True).start()
+
+            # 如果是直播间，启动 JS 流媒体嗅探轮询（每2秒轮询 Monkey Hook 缓存）
+            if cat in ("live_room",) or self.item.get("ext") == "web":
+                self._start_live_stream_poll()
 
         else:
             self.stack.setCurrentIndex(0)
@@ -807,6 +832,68 @@ class ResourcePreviewDialog(QDialog):
         self.web_view.page().runJavaScript(monkey_js)
         self.web_view.page().runJavaScript(adblock_js)
 
+    def _start_live_stream_poll(self):
+        """启动定时器轮询 Monkey Hook 缓存，自动嗅探直播流媒体 URL"""
+        if self._sniff_timer:
+            return
+        self._sniff_poll_count = 0
+        self._sniff_timer = QTimer(self)
+        self._sniff_timer.timeout.connect(self._poll_monkey_stream_cache)
+        self._sniff_timer.start(2000)  # 每2秒轮询一次
+        self.web_status_lbl.setText("🔍 正在嗅探直播流，请稍候...")
+
+    def _poll_monkey_stream_cache(self):
+        """从 WebEngineView 的 JS 上下文中轮询 Monkey Hook 截获的流媒体"""
+        self._sniff_poll_count += 1
+        if self._sniff_poll_count > 30:  # 最多轮询30次（约60秒）
+            if self._sniff_timer:
+                self._sniff_timer.stop()
+            self.web_status_lbl.setText("⚠ 未嗅探到直播流，请手动在内嵌浏览器中点击播放")
+            return
+
+        def _handle_js_result(result):
+            if not isinstance(result, list) or not result:
+                return
+            # 筛选真实媒体流（过滤 mse://  和图片/CSS 等噪音）
+            STREAM_EXTS = ['.m3u8', '.mp4', '.flv', '.f4v', '.webm']
+            STREAM_KEYS = ['/hls/', '/live/', 'm3u8', 'stream', 'video', '/play/', '/vod/']
+            for item in result:
+                url = item.get('url', '')
+                if not url.startswith('http'):
+                    continue
+                url_l = url.lower().split('?')[0]
+                is_stream = any(url_l.endswith(e) for e in STREAM_EXTS) or any(k in url_l for k in STREAM_KEYS)
+                if is_stream and url not in ('', self._live_stream_url):
+                    self._live_stream_url = url
+                    src_type = item.get('type', '嗅探捕获')
+                    self.live_stream_found_signal.emit(url, src_type)
+                    if self._sniff_timer:
+                        self._sniff_timer.stop()
+                    return
+
+        self.web_view.page().runJavaScript(
+            "(() => { return window.__MONKEY_STREAM_CACHE__ || []; })()",
+            _handle_js_result
+        )
+
+    def _on_live_stream_found(self, stream_url: str, src_type: str):
+        """嗅探到直播流后，显示播放横条并保存流 URL"""
+        self._live_stream_url = stream_url
+        self.live_stream_lbl.setText(f"📡 已嗅探到直播流 [{src_type}]：{stream_url[:60]}...")
+        self.live_stream_box.setVisible(True)
+        self.web_status_lbl.setText(f"✅ 直播流已锁定，点击右侧按钮立即播放！")
+
+    def _on_play_live_stream(self):
+        """点击立即播放直播按钮，启动内嵌播放器"""
+        if not self._live_stream_url:
+            return
+        title = self.item.get("label", "直播")
+        referer = self.item.get("referer", self.item.get("url", ""))
+        self.close()
+        # 弹出原生播放器
+        dialog = EmbeddedPlayerDialog(self._live_stream_url, title=title, referer=referer, parent=self.parent())
+        dialog.exec_()
+
     def _toggle_view_mode(self):
         curr = self.stack.currentIndex()
         next_idx = 1 if curr == 0 else 0
@@ -841,6 +928,12 @@ class ResourcePreviewDialog(QDialog):
     def confirm_download(self):
         self.download_requested.emit(self._best_download_item)
         self.close()
+
+    def closeEvent(self, event):
+        # 关闭时停止嗅探定时器，防止内存泄漏
+        if self._sniff_timer and self._sniff_timer.isActive():
+            self._sniff_timer.stop()
+        event.accept()
 
 
 class NovelReaderDialog(QDialog):

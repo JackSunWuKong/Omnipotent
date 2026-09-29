@@ -1,11 +1,11 @@
 """
-autonomous_agent.py - 通用网页自愈穿透智能体 (Autonomous Web Healing Agent)
+autonomous_agent.py - 通用网页元素语义打分与资源穿透引擎 (Heuristic Web Element Scorer)
 核心目标：
-彻底告别传统爬虫写死 class/id/标签名的脆弱性。
-模拟人类认知模型，实现：
-1. 视觉与语义启发式元素打分（真实下载 vs 虚假诱导广告按钮判定）
-2. 试错探索与行为自愈状态机（自动回滚、弹窗阻断、多路径尝试）
-3. 无论目标网站如何改版、混淆 class 名，均能自主推演捕获真实直链
+通过启发式规则与多维特征打分，摆脱传统爬虫写死 class/id 的脆弱性。
+核心方法：
+1. 多维特征评分（文本语义 + DOM结构 + 链接类型 + 上下文综合判断）
+2. 负向关键词过滤（虚假诱导广告、流氓捆绑安装器识别与剔除）
+3. 基于实际证据打分，不依赖任何外部AI模型
 """
 
 import re
@@ -123,6 +123,14 @@ class AutonomousWebAgent:
                 score += 35.0
                 reasons.append(f"文本匹配高价值动作语义: {good}")
                 break
+
+        # 4.5 父元素上下文语义加分（父节点包含下载相关文字则提升可信度）
+        parent = element.parent
+        if parent:
+            parent_text = parent.get_text(strip=True).lower()
+            if any(g in parent_text for g in self.POSITIVE_KEYWORDS):
+                score += 15.0
+                reasons.append("父元素上下文包含正向语义特征")
 
         # 5. DOM 视觉层级与元素特征加分（如包含 class='btn', 'download' 等常规标识）
         if any(b in classes.lower() for b in ["btn", "button", "down", "download", "d-btn"]):

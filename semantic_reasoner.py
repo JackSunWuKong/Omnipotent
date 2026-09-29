@@ -114,10 +114,16 @@ class SemanticReasoner:
                         desc = top.get("desc", "")
                         if title:
                             rationale = f"豆瓣影视图谱匹配: {title} ({year}) {desc}"
+                            # 动态置信度：根据标题与查询词重叠度、字段完整性评估
+                            _q_chars = set(query[:20].lower())
+                            _t_chars = set(title.lower())
+                            _overlap = len(_q_chars & _t_chars) / max(len(_q_chars), 1)
+                            _conf = 0.65 + min(0.25, _overlap * 0.5) + (0.05 if year else 0) + (0.05 if sub_title else 0)
+                            _conf = min(0.95, _conf)
                             return SemanticEntity(
                                 title=title,
                                 category="movie" if "movie" in top.get("type", "") else "media",
-                                confidence=0.88,
+                                confidence=round(_conf, 2),
                                 aliases=[sub_title] if sub_title else [],
                                 rationale=rationale
                             )
@@ -156,11 +162,16 @@ class SemanticReasoner:
                 sorted_votes = sorted(vote_counter.items(), key=lambda x: x[1], reverse=True)
                 top_entity, freq = sorted_votes[0]
                 if freq >= 2 or (freq >= 1 and len(sorted_votes) == 1):
+                    total_votes = sum(vote_counter.values())
+                    # 动态置信度：基于领跑频次在总票数中的占比与绝对频次
+                    _dominance = freq / max(total_votes, 1)
+                    _conf = 0.55 + min(0.35, _dominance * 0.5 + freq * 0.03)
+                    _conf = min(0.95, _conf)
                     return SemanticEntity(
                         title=top_entity,
                         category="media",
-                        confidence=0.92 if freq >= 2 else 0.75,
-                        rationale=f"AI 逆向语义聚类：根据台词/剧情线索锁定作品《{top_entity}》（全网权威度投票 {freq} 票）"
+                        confidence=round(_conf, 2),
+                        rationale=f"启发式语义聚类：根据台词/剧情线索锁定作品《{top_entity}》（全网权威度投票 {freq}/{total_votes} 票）"
                     )
 
             # 3. 若无书名号，深度解析 h3 / h2 标题分词中的高频核心作品实体

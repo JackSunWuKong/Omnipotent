@@ -874,17 +874,32 @@ class SnifferEngine:
                     try:
                         raw_anchors = page.eval_on_selector_all('a[href]', 'els => els.map(e => [e.href, (e.innerText || "").trim(), e.getAttribute("title") || ""])')
                         p_origin = f"{urlparse(target_url).scheme}://{urlparse(target_url).netloc}"
-                        excluded_subs = {
-                            'about', 'signup', 'login', 'terms', 'privacy', '2257', 'support',
-                            'report', 'parental-control', 'dmca', 'cookies-policy', 'men', 'trans',
-                            'favorites', 'discover', 'watch-history', 'tags', 'strips'
+                        # 明确的账号/法律/功能导航路径黑名单（不含内容分类词）
+                        _NAV_BLACKLIST = {
+                            'about', 'signup', 'login', 'register', 'logout', 'terms',
+                            'privacy', '2257', 'support', 'report', 'parental-control',
+                            'dmca', 'cookies-policy', 'contact', 'help', 'faq',
+                            'favorites', 'discover', 'watch-history', 'settings',
+                            'notifications', 'messages', 'studio', 'affiliate',
+                            'become-a-model', 'streaming'
                         }
+                        def _is_nav_path(sub: str) -> bool:
+                            """动态判断路径是否为导航/功能页而非内容分类"""
+                            s = sub.lower()
+                            if s in _NAV_BLACKLIST:
+                                return True
+                            if s.isdigit():
+                                return True
+                            if len(s) > 32:
+                                return True
+                            return False
+                        excluded_subs = _NAV_BLACKLIST  # 保留兼容引用
                         m_added = 0
                         seen_models = set()
                         for h, inner, tit in raw_anchors:
                             if h.startswith(p_origin + '/'):
                                 sub = h[len(p_origin) + 1:].split('?')[0].split('#')[0]
-                                if sub and '/' not in sub and sub.lower() not in excluded_subs:
+                                if sub and '/' not in sub and not _is_nav_path(sub):
                                     if h not in seen_urls and sub not in seen_models:
                                         seen_urls.add(h)
                                         seen_models.add(sub)

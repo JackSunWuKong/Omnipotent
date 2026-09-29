@@ -122,6 +122,11 @@ class StreamProxyHandler(http.server.BaseHTTPRequestHandler):
             "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"
         }
 
+        # 透传客户端的 Cookie（支持已登录用户访问付费内容）
+        client_cookie = self.headers.get("Cookie")
+        if client_cookie:
+            headers["Cookie"] = client_cookie
+
         # 转发客户端的 Range 头（支持视频进度拖动/跳跃播放）
         range_header = self.headers.get("Range")
         if range_header:
@@ -171,15 +176,18 @@ class StreamProxyHandler(http.server.BaseHTTPRequestHandler):
                     self.end_headers()
                     self.wfile.write(body_bytes)
                 else:
-                    # 普通视频切片或 MP4 流，支持 200 与 206 Partial Content
+                    # 普通视频切片或 MP4/TS 流，支持 200 与 206 Partial Content
                     self.send_response(resp.status_code)
-                    if "content-type" in resp.headers:
-                        self.send_header("Content-Type", resp.headers["content-type"])
+                    content_type = resp.headers.get("content-type", "application/octet-stream")
+                    self.send_header("Content-Type", content_type)
                     if "content-length" in resp.headers:
                         self.send_header("Content-Length", resp.headers["content-length"])
                     if "content-range" in resp.headers:
                         self.send_header("Content-Range", resp.headers["content-range"])
+                    # 声明支持范围请求，允许视频播放器拖动进度条
+                    self.send_header("Accept-Ranges", "bytes")
                     self.send_header("Access-Control-Allow-Origin", "*")
+                    self.send_header("Access-Control-Allow-Headers", "Range, Content-Type")
                     self.end_headers()
                     self.wfile.write(resp.content)
         except Exception as e:

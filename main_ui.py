@@ -2002,19 +2002,20 @@ class MainWindow(QMainWindow):
 
             btn_style_base = "font-weight: bold; padding: 4px 8px; border-radius: 3px; min-width: 75px; min-height: 24px;"
 
-            # live_room 采集到真实媒体流则直接播放；纯网页入口才进房查看
+            # 所有资源统一用播放按钮；live_room/web 后台自动嗅探后播放
             _is_stream_url = any(item["url"].lower().split("?")[0].endswith(e)
                                  for e in [".m3u8", ".mp4", ".flv", ".f4v", ".webm"])
-            _need_browser = (item.get("ext") == "web" or item.get("category") == "live_room") and not _is_stream_url
-            if _need_browser or ("直播间" in clean_name and not _is_stream_url):
-                view_room_btn = QPushButton("🔍 进房查看")
-                view_room_btn.setStyleSheet(f"background-color: #E65100; color: white; {btn_style_base}")
-                view_room_btn.clicked.connect(lambda checked, it=item: self.preview_resource_item(it))
-                btn_layout.addWidget(view_room_btn)
-            elif item["category"] in ["video", "video_stream", "audio"] or (item.get("category") == "live_room" and _is_stream_url):
+            if item["category"] in ["video", "video_stream", "audio"] or (
+                    item.get("category") == "live_room" and _is_stream_url):
                 play_btn = QPushButton(tr("btn_play"))
                 play_btn.setStyleSheet(f"background-color: #00C853; color: white; {btn_style_base}")
                 play_btn.clicked.connect(lambda checked, url=item["url"], t=clean_name, ref=item.get("referer", ""): self.play_item_stream(url, t, ref))
+                btn_layout.addWidget(play_btn)
+            elif item.get("category") == "live_room" or item.get("ext") == "web":
+                # 直播间入口：直接显示播放按钮，点击后后台自动嗅探流媒体
+                play_btn = QPushButton("▶ 播放")
+                play_btn.setStyleSheet(f"background-color: #00C853; color: white; {btn_style_base}")
+                play_btn.clicked.connect(lambda checked, it=item: self.sniff_and_play_live_room(it))
                 btn_layout.addWidget(play_btn)
             elif item["category"] == "novel":
                 read_btn = QPushButton(tr("btn_read_novel"))
@@ -2150,6 +2151,104 @@ class MainWindow(QMainWindow):
         except Exception as e:
             QMessageBox.critical(self, tr("msg_tip"), f"导出失败: {e}")
 
+    def sniff_and_play_live_room(self, item: dict):
+        """
+        直播间一键播放：后台用 Playwright 自动嗅探真实流媒体，嗅探到后立即弹出播放器。
+        全程自动化，用户只需点一次播放按钮。
+        """
+        room_url = item.get("url", "")
+        title = item.get("label", "直播间")
+        referer = item.get("referer", room_url)
+
+        # 如果 URL 本身已经是流媒体直链，直接播放
+        if any(room_url.lower().split("?")[0].endswith(e) for e in [".m3u8", ".mp4", ".flv", ".f4v", ".webm"]):
+            self.play_item_stream(room_url, title, referer)
+            return
+
+        # 弹出嗅探进度对话框
+        progress_dlg = QDialog(self)
+        progress_dlg.setWindowTitle("🔍 正在嗅探直播流...")
+        progress_dlg.resize(480, 140)
+        progress_dlg.setStyleSheet("QDialog { background-color: #0d1117; color: #c9d1d9; }")
+        progress_dlg.setWindowFlags(progress_dlg.windowFlags() & ~Qt.WindowCloseButtonHint)
+        pd_layout = QVBoxLayout(progress_dlg)
+        pd_layout.setContentsMargins(20, 20, 20, 20)
+        pd_layout.setSpacing(12)
+
+        pd_lbl = QLabel("📡 正在进入直播间并嗅探流媒体...\n" + room_url[:60] + "...")
+        pd_lbl.setStyleSheet("font-size: 13px; color: #58a6ff;")
+        pd_lbl.setWordWrap(True)
+        pd_layout.addWidget(pd_lbl)
+
+        pd_bar = QProgressBar()
+        pd_bar.setRange(0, 0)  # 不定进度条
+        pd_bar.setStyleSheet("""
+            QProgressBar { border: 1px solid #30363d; border-radius: 4px; background: #161b22; height: 8px; }
+            QProgressBar::chunk { background: #00C853; border-radius: 3px; }
+        """)
+        pd_layout.addWidget(pd_bar)
+
+        pd_cancel = QPushButton("取消")
+        pd_cancel.setStyleSheet("background-color: #21262d; color: #c9d1d9; border: 1px solid #30363d; padding: 5px 16px; border-radius: 4px;")
+        pd_cancel.clicked.connect(progress_dlg.reject)
+        pd_layout.addWidget(pd_cancel, alignment=Qt.AlignRight)
+
+        self._sniff_cancelled = False
+
+        # 用信号传回结果，避免线程直接操作 UI
+        from PyQt5.QtCore import QObject, pyqtSignal as _sig
+
+        class _SniffSignals(QObject):
+            found = _sig(str, str)   # stream_url, title
+            failed = _sig(str)       # error_msg
+
+        signals = _SniffSignals()
+
+        def _on_sniff_found(stream_url, t):
+            progress_dlg.accept()
+            self.play_item_stream(stream_url, t, referer)
+
+        def _on_sniff_failed(msg):
+            progress_dlg.accept()
+            QMessageBox.warning(self, "未找到直播流",
+                "嗅探超时或未检测到直播流。\n\n可能原因：\n• 该主播当前不在线\n• 需要付费才能观看\n• 网络连接问题\n\n" + msg)
+
+        signals.found.connect(_on_sniff_found)
+        signals.failed.connect(_on_sniff_failed)
+
+        def _sniff_worker():
+            try:
+                engine = SnifferEngine(log_cb=lambda msg: None)
+                results = engine.analyze_with_playwright(room_url)
+                if self._sniff_cancelled:
+                    return
+                # 筛选视频流结果
+                stream_items = [r for r in results if r.get("category") in ("video_stream", "video", "live_room")
+                                and r.get("ext") != "web"
+                                and any(r["url"].lower().split("?")[0].endswith(e)
+                                        for e in [".m3u8", ".mp4", ".flv", ".f4v", ".webm"])]
+                if stream_items:
+                    best = stream_items[0]
+                    signals.found.emit(best["url"], best.get("label", title))
+                else:
+                    signals.failed.emit("Playwright 嗅探完成但未捕获到媒体流 URL。")
+            except Exception as e:
+                if not self._sniff_cancelled:
+                    signals.failed.emit(str(e))
+
+        def _on_cancel():
+            self._sniff_cancelled = True
+
+        pd_cancel.clicked.disconnect()
+        pd_cancel.clicked.connect(_on_cancel)
+        pd_cancel.clicked.connect(progress_dlg.reject)
+
+        t = threading.Thread(target=_sniff_worker, daemon=True)
+        t.start()
+
+        self.append_log(f"🔍 [自动嗅探] 正在后台嗅探直播间：{room_url}")
+        progress_dlg.exec_()
+
     def play_item_stream(self, stream_url: str, title: str, referer: str = ""):
         """用户点击【▶ 立即播放】或双击视频行：0.01秒弹出播放窗口并开启硬件加速"""
         # 防呆容灾：如果误传入普通 HTML 网页链接（如直播间主页），转为打开沉浸式全景预览，避免原生解码器报 Failed to load media
@@ -2225,7 +2324,8 @@ class MainWindow(QMainWindow):
         _is_stream_url = any(data["url"].lower().split("?")[0].endswith(e)
                              for e in [".m3u8", ".mp4", ".flv", ".f4v", ".webm"])
         if (data.get("ext") == "web" or data.get("category") == "live_room") and not _is_stream_url:
-            self.preview_resource_item(data)
+            # 直播间双击 → 直接嗅探播放，不再进房查看
+            self.sniff_and_play_live_room(data)
         elif data.get("category") in ["video", "video_stream", "audio"] or (
                 data.get("category") == "live_room" and _is_stream_url):
             url = data["url"]

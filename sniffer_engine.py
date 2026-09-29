@@ -875,7 +875,7 @@ class SnifferEngine:
                         excluded_subs = {
                             'about', 'signup', 'login', 'terms', 'privacy', '2257', 'support',
                             'report', 'parental-control', 'dmca', 'cookies-policy', 'men', 'trans',
-                            'favorites', 'discover', 'watch-history', 'couples', 'tags', 'strips'
+                            'favorites', 'discover', 'watch-history', 'tags', 'strips'
                         }
                         m_added = 0
                         seen_models = set()

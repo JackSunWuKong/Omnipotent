@@ -1846,7 +1846,7 @@ class MainWindow(QMainWindow):
         filtered = []
         for r in self.all_resources:
             cat = r["category"]
-            if cat in ["video", "video_stream", "audio"] and show_video:
+            if cat in ["video", "video_stream", "audio", "live_room"] and show_video:
                 filtered.append(r)
             elif cat == "novel" and show_novel:
                 filtered.append(r)

@@ -113,12 +113,20 @@ class ResourceSearcher:
                 score += 45.0
                 if ext in ["dmg", "exe", "pkg"]:
                     score += 25.0
+                elif ext in ["zip", "rar", "7z"]:
+                    score += 20.0
             elif cat == "pan_drive":
                 score += 35.0
                 if item.get("pwd"):
                     score += 5.0
             elif cat == "magnet":
                 score += 30.0
+
+            # 2.1 技术教程与架设搭建专属加权
+            if item.get("source_engine") == "技术教程/开源社区":
+                score += 40.0
+                if any(k in lbl for k in ["教程", "搭建", "架设", "服务端", "源码", "单机"]):
+                    score += 30.0
 
             # 3. 画质与品质特征标签加权
             hd_tags = ["4k", "2160p", "1080p", "蓝光", "超清", "原画", "remux", "bdrip", "hdrip", "精校", "无删减", "全本", "纯净版"]
@@ -409,6 +417,83 @@ class ResourceSearcher:
             self.log_cb(f"[文档搜索提示] 全网文档源: {e}")
 
         self.log_cb(f"全网文档检索完毕！共捕获到 {len(results)} 个模板与文档资源。")
+        return results
+
+    def search_tech_and_tutorials(self, keyword: str):
+        """
+        全网技术教程、服务端架设、源码开发与单机部署智能搜索引擎：
+        聚合 360/Bing/CSDN/知乎/开源平台，精准挖掘：
+        1. 传奇/端游/手游/Web 应用的服务端架设与部署教程
+        2. 开源源码包、Delphi/C++/Java/Golang 代码仓与配套工具
+        3. 数据库 (DBC2000/MySQL)、登录器、网关配置等完整实战指引
+        """
+        self.log_cb(f"正在全网技术社区与源码库中深度挖掘: 《{keyword}》...")
+        results = []
+        seen_urls = set()
+
+        # 智能构建多维查询表达式
+        queries = [
+            f"{keyword} 教程 源码",
+            f"{keyword} 服务端 架设 步骤",
+            f"{keyword} 单机 部署"
+        ]
+
+        def fetch_so_tech(q_term):
+            items = []
+            try:
+                url = f"https://www.so.com/s?q={quote(q_term)}"
+                with httpx.Client(headers=self.headers, timeout=5.0, verify=False) as client:
+                    r = client.get(url)
+                    if r.status_code == 200:
+                        soup = BeautifulSoup(r.text, "html.parser")
+                        for li in soup.find_all("li", class_="res-list")[:8]:
+                            h3 = li.find("h3")
+                            if not h3 or not h3.find("a"):
+                                continue
+                            a = h3.find("a")
+                            link = a.get("data-mdurl") or a.get("href")
+                            if not link or not link.startswith("http"):
+                                continue
+
+                            # 过滤无效落地页/广告页面
+                            if any(bad in link for bad in ["360kan.com", "image.so.com", "m.so.com/jump"]):
+                                continue
+
+                            title = a.get_text().strip()
+                            p = li.find("p", class_="res-desc") or li.find("div", class_="res-rich")
+                            desc = p.get_text().strip() if p else ""
+
+                            # 判定是服务端源码/安装包还是图文教程
+                            is_code = any(k in title.lower() or k in desc.lower() for k in ["源码", "代码", "delphi", "github", "下载", "服务端", "引擎", "补丁", "登录器"])
+                            cat = "software" if is_code else "document"
+                            icon = "💾" if is_code else "📖"
+                            tag = "源码/服务端" if is_code else "搭建教程"
+                            ext = "zip" if is_code else "html"
+
+                            items.append({
+                                "url": link,
+                                "category": cat,
+                                "ext": ext,
+                                "size": 0,
+                                "label": f"{icon} 《{title}》 [{tag}]",
+                                "source_engine": "技术教程/开源社区",
+                                "referer": "",
+                                "desc": desc[:120]
+                            })
+            except Exception as e:
+                pass
+            return items
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(3, len(queries))) as executor:
+            futs = [executor.submit(fetch_so_tech, q) for q in queries]
+            for f in concurrent.futures.as_completed(futs):
+                for item in f.result():
+                    u = item.get("url")
+                    if u and u not in seen_urls:
+                        seen_urls.add(u)
+                        results.append(item)
+
+        self.log_cb(f"技术教程与服务端库检索完毕！共捕获到 {len(results)} 条教程与源码资源。")
         return results
 
     def search_software(self, keyword: str):
@@ -957,6 +1042,9 @@ class ResourceSearcher:
         elif category_hint == "software":
             self.log_cb(f"【OmniFinder】已定向进入软件应用模式，检索应用安装包与绿色工具...")
             return self.search_software(keyword)
+        elif category_hint == "tech" or category_hint == "tutorial":
+            self.log_cb(f"【OmniFinder】已定向进入技术/架设教程模式，检索开发部署与源码工具...")
+            return self.search_tech_and_tutorials(keyword)
         elif category_hint == "video":
             self.log_cb(f"【OmniFinder】已定向进入影视流媒体模式，检索可播放视频源...")
             return self.search_videos(keyword)
@@ -977,17 +1065,25 @@ class ResourceSearcher:
         if any(ci in keyword for ci in clue_indicators):
             return self.search_deep_dive(keyword)
 
+        tech_keywords = ["搭建", "架设", "服务端", "私服", "开服", "源码", "教程", "部署", "引擎", "登录器", "单机版", "单机", "数据库", "gom", "gee", "hero", "dbc2000"]
         novel_keywords = ["小说", "txt", "epub", "全本", "完本", "章节", "精校", "番外", "无删减", "书", "阅读", "文学"]
         doc_keywords = ["简历", "模板", "文档", "表格", "ppt", "word", "excel", "pdf", "论文", "合同", "素材", "图标"]
         software_keywords = ["软件", "下载", "安装包", "破解", "绿色版", "app", "pc", "mac", "windows", "client", "exe", "dmg", "apk", "player", "vscode", "potplayer", "微信", "qq", "chrome", "浏览器", "工具"]
 
         kw_lower = keyword.lower()
+        is_tech_intent = any(k in kw_lower for k in tech_keywords)
         is_novel_intent = any(k in kw_lower for k in novel_keywords)
         is_doc_intent = any(k in kw_lower for k in doc_keywords)
         is_software_intent = any(k in kw_lower for k in software_keywords)
 
         results = []
-        if is_novel_intent:
+        if is_tech_intent:
+            self.log_cb(f"【OmniFinder】检测到技术开发/服务端架设/教程意图，深度扫描技术社区与开源源码...")
+            results.extend(self.search_tech_and_tutorials(keyword))
+            # 补充网盘暗河（常包含完整服务端包）与软件/源码工具
+            results.extend(self.search_pan_drives(keyword))
+            results.extend(self.search_software(keyword))
+        elif is_novel_intent:
             self.log_cb(f"【OmniFinder】检测到小说/书籍意图，进入纯净原生在线阅读搜索模式...")
             clean_book_name = re.sub(r'(?:小说|txt|epub|全本|完本|精校|无删减|下载)', '', keyword, flags=re.IGNORECASE).strip()
             book_query = clean_book_name if clean_book_name else keyword

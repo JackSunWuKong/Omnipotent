@@ -19,6 +19,14 @@ from urllib.parse import urlparse
 if "QT_IM_MODULE" in os.environ:
     del os.environ["QT_IM_MODULE"]
 
+# 确保 macOS / Unix 底层网络库与 SSL 证书链正确挂载，解决 HTTPS 证书验证失败导致的原生播放器报错
+try:
+    import certifi
+    os.environ["SSL_CERT_FILE"] = certifi.where()
+    os.environ["REQUESTS_CA_BUNDLE"] = certifi.where()
+except Exception:
+    pass
+
 from PyQt5.QtCore import Qt, pyqtSignal, QObject, QUrl, QVariant, QByteArray, QTimer
 
 from PyQt5.QtWidgets import (

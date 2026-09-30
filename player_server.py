@@ -63,13 +63,19 @@ def resolve_direct_m3u8_stream(url: str, referer: str = "") -> str:
     return url
 
 def clean_m3u8_ad_chunks(m3u8_text: str) -> str:
-    """智能过滤 m3u8 中的插播广告与片头广告切片"""
+    """智能过滤 m3u8 中的插播广告、非标准私有标签与片头广告切片"""
     lines = m3u8_text.splitlines()
     cleaned = []
     i = 0
     while i < len(lines):
         line = lines[i]
         line_s = line.strip()
+
+        # 严格清除导致原生解码器报错的非标准私有扩展标签 (如 #EXT-X-MOUFLON)
+        if line_s.startswith("#EXT-X-MOUFLON"):
+            i += 1
+            continue
+
         # 针对不连续标记后紧跟广告切片的情形做跳过过滤
         if line_s == "#EXT-X-DISCONTINUITY":
             lookahead = 1
@@ -140,13 +146,27 @@ class StreamProxyHandler(http.server.BaseHTTPRequestHandler):
                 is_m3u8 = ".m3u8" in target_url.lower() or "mpegurl" in content_type
 
                 if is_m3u8 and resp.status_code == 200:
-                    # 1. 净化过滤片头及插播广告切片
+                    # 1. 净化过滤片头及插播广告切片、移除不兼容的非标准私有标签
                     sanitized_text = clean_m3u8_ad_chunks(resp.text)
 
                     # 2. 针对 m3u8 清单文本，递归重写所有切片地址及密钥地址为本地代理完整地址
                     proxy_port = self.server.server_address[1]
-                    proxy_base = f"http://127.0.0.1:{proxy_port}/proxy"
                     base_target = target_url.rsplit("/", 1)[0] + "/"
+
+                    def _build_proxy_url(full_u: str) -> str:
+                        clean = full_u.split("?")[0].lower()
+                        if clean.endswith(".m3u8"):
+                            subpath = "/proxy/stream.m3u8"
+                        elif clean.endswith(".m4s"):
+                            subpath = "/proxy/chunk.m4s"
+                        elif clean.endswith(".mp4"):
+                            subpath = "/proxy/video.mp4"
+                        elif clean.endswith(".ts"):
+                            subpath = "/proxy/segment.ts"
+                        else:
+                            subpath = "/proxy/media"
+                        return f"http://127.0.0.1:{proxy_port}{subpath}?url={urllib.parse.quote(full_u)}&ref={urllib.parse.quote(referer)}"
+
                     lines = sanitized_text.splitlines()
                     rewritten = []
                     for line in lines:
@@ -156,14 +176,12 @@ class StreamProxyHandler(http.server.BaseHTTPRequestHandler):
                             def _uri_sub(match):
                                 raw_uri = match.group(1)
                                 full_uri = urllib.parse.urljoin(base_target, raw_uri)
-                                proxy_uri = f"{proxy_base}?url={urllib.parse.quote(full_uri)}&ref={urllib.parse.quote(referer)}"
-                                return f'URI="{proxy_uri}"'
+                                return f'URI="{_build_proxy_url(full_uri)}"'
                             line = re.sub(r'URI="([^"]+)"', _uri_sub, line)
                             rewritten.append(line)
                         elif line_s and not line_s.startswith("#"):
                             full_chunk = urllib.parse.urljoin(base_target, line_s)
-                            proxy_chunk = f"{proxy_base}?url={urllib.parse.quote(full_chunk)}&ref={urllib.parse.quote(referer)}"
-                            rewritten.append(proxy_chunk)
+                            rewritten.append(_build_proxy_url(full_chunk))
                         else:
                             rewritten.append(line)
 
@@ -176,9 +194,17 @@ class StreamProxyHandler(http.server.BaseHTTPRequestHandler):
                     self.end_headers()
                     self.wfile.write(body_bytes)
                 else:
-                    # 普通视频切片或 MP4/TS 流，支持 200 与 206 Partial Content
+                    # 普通视频切片或 MP4/TS/M4S 流，支持 200 与 206 Partial Content
                     self.send_response(resp.status_code)
-                    content_type = resp.headers.get("content-type", "application/octet-stream")
+                    # 精准纠正切片 MIME 类型，避免远端返回 text/plain 导致解码器拒绝解析
+                    clean_path = target_url.split("?")[0].lower()
+                    if clean_path.endswith(".m4s") or clean_path.endswith(".mp4"):
+                        content_type = "video/mp4"
+                    elif clean_path.endswith(".ts"):
+                        content_type = "video/mp2t"
+                    else:
+                        content_type = resp.headers.get("content-type", "application/octet-stream")
+
                     self.send_header("Content-Type", content_type)
                     if "content-length" in resp.headers:
                         self.send_header("Content-Length", resp.headers["content-length"])
@@ -226,4 +252,15 @@ def get_proxy_stream_url(video_url: str, referer: str = "") -> str:
     port = ensure_proxy_running()
     encoded_url = urllib.parse.quote(real_stream_url)
     encoded_ref = urllib.parse.quote(referer) if referer else ""
-    return f"http://127.0.0.1:{port}/proxy?url={encoded_url}&ref={encoded_ref}"
+
+    clean = real_stream_url.split("?")[0].lower()
+    if clean.endswith(".m3u8"):
+        subpath = "/proxy/stream.m3u8"
+    elif clean.endswith(".mp4"):
+        subpath = "/proxy/video.mp4"
+    elif clean.endswith(".flv"):
+        subpath = "/proxy/stream.flv"
+    else:
+        subpath = "/proxy/stream.m3u8"
+
+    return f"http://127.0.0.1:{port}{subpath}?url={encoded_url}&ref={encoded_ref}"

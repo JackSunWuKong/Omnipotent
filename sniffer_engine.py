@@ -579,15 +579,15 @@ class SnifferEngine:
         def _is_media(url: str) -> bool:
             u_clean = url.split('#')[0]
             u_low = u_clean.lower()
-            # 排除 ping.m3u8 测速接口与常见噪音
-            if any(dummy in u_low for dummy in ['ping.m3u8', 'empty', 'blank', 'pixel', 'track.mp4', 'ad.mp4']):
+            # 必须严格排除 API 接口、心跳接口与非流媒体请求
+            if any(dummy in u_low for dummy in ['ping.m3u8', 'empty', 'blank', 'pixel', 'track.mp4', 'ad.mp4', '/api/', 'counters', 'extensions', 'json']):
                 return False
+            # 必须具有真实的流媒体后缀或明确的 HLS 播放清单特征
             u = u_low.split('?')[0]
-            if any(u.endswith(e) for e in STREAM_EXTS):
+            if any(u.endswith(e) for e in ['.m3u8', '.mp4', '.flv', '.f4v', '.webm']):
                 return True
-            if any(k in u_low for k in STREAM_KEYS) and 'http' in u_low:
-                # 额外排除静态资源
-                if any(u.endswith(e) for e in ['.js', '.css', '.png', '.jpg', '.gif', '.woff', '.ico', '.svg', '.json']):
+            if any(k in u_low for k in ['/hls/', 'master.m3u8', 'playlist.m3u8', 'auto.m3u8', 'b-hls']) and 'http' in u_low:
+                if any(u.endswith(e) for e in ['.js', '.css', '.png', '.jpg', '.gif', '.woff', '.ico', '.svg', '.json', '.html']):
                     return False
                 return True
             return False

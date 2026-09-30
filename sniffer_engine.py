@@ -577,13 +577,17 @@ class SnifferEngine:
                        'video/', 'media/', 'playlist', 'manifest']
 
         def _is_media(url: str) -> bool:
-            u = url.lower().split('?')[0]
+            u_clean = url.split('#')[0]
+            u_low = u_clean.lower()
+            # 排除 ping.m3u8 测速接口与常见噪音
+            if any(dummy in u_low for dummy in ['ping.m3u8', 'empty', 'blank', 'pixel', 'track.mp4', 'ad.mp4']):
+                return False
+            u = u_low.split('?')[0]
             if any(u.endswith(e) for e in STREAM_EXTS):
                 return True
-            u_full = url.lower()
-            if any(k in u_full for k in STREAM_KEYS) and 'http' in u_full:
+            if any(k in u_low for k in STREAM_KEYS) and 'http' in u_low:
                 # 额外排除静态资源
-                if any(u.endswith(e) for e in ['.js', '.css', '.png', '.jpg', '.gif', '.woff', '.ico', '.svg']):
+                if any(u.endswith(e) for e in ['.js', '.css', '.png', '.jpg', '.gif', '.woff', '.ico', '.svg', '.json']):
                     return False
                 return True
             return False
@@ -591,9 +595,9 @@ class SnifferEngine:
         def _browser_worker():
             try:
                 with sync_playwright() as p:
-                    self.log_cb("🌐 [有界面模式] 正在启动真实浏览器（绕过反无头检测）...")
+                    self.log_cb("🌐 [无感静默模式] 正在启动后台无头沙箱自动解析直播流...")
                     browser = p.chromium.launch(
-                        headless=False,
+                        headless=True,
                         args=[
                             '--no-sandbox',
                             '--disable-blink-features=AutomationControlled',
@@ -623,6 +627,8 @@ class SnifferEngine:
                     def on_response(resp):
                         u = resp.url
                         if found[0]:
+                            return
+                        if not _is_media(u):
                             return
                         ct = resp.headers.get("content-type", "").lower()
                         if "mpegurl" in ct or "video/" in ct:
@@ -1028,44 +1034,52 @@ class SnifferEngine:
 
                     # 发现直播互动房间入口（如 yelive.tv / stripchat 类单路径主播主页 /username）
                     try:
-                        raw_anchors = page.eval_on_selector_all('a[href]', 'els => els.map(e => [e.href, (e.innerText || "").trim(), e.getAttribute("title") || ""])')
                         p_origin = f"{urlparse(target_url).scheme}://{urlparse(target_url).netloc}"
-                        # 明确的账号/法律/功能导航路径黑名单（不含内容分类词）
+                        target_path = urlparse(target_url).path.strip('/')
+                        # 明确的账号/法律/功能导航路径黑名单
                         _NAV_BLACKLIST = {
                             'about', 'signup', 'login', 'register', 'logout', 'terms',
                             'privacy', '2257', 'support', 'report', 'parental-control',
                             'dmca', 'cookies-policy', 'contact', 'help', 'faq',
                             'favorites', 'discover', 'watch-history', 'settings',
                             'notifications', 'messages', 'studio', 'affiliate',
-                            'become-a-model', 'streaming'
+                            'become-a-model', 'streaming', 'top', 'tags', 'strips',
+                            'couples', 'men', 'trans', target_path.lower()
                         }
-                        def _is_nav_path(sub: str) -> bool:
-                            """动态判断路径是否为导航/功能页而非内容分类"""
-                            s = sub.lower()
-                            if s in _NAV_BLACKLIST:
-                                return True
-                            if s.isdigit():
-                                return True
-                            if len(s) > 32:
-                                return True
-                            return False
-                        excluded_subs = _NAV_BLACKLIST  # 保留兼容引用
+                        # 优先精准定位带有主播头像/封面的真正主播卡片
+                        cards_data = page.eval_on_selector_all('a[href]', '''els => els.map(e => {
+                            const img = e.querySelector('img');
+                            if (!img) return null;
+                            let name = e.getAttribute('data-model-name') || e.getAttribute('data-username') || '';
+                            if (!name && e.parentElement) {
+                                const nameEl = e.parentElement.querySelector('.model-item__name, .model-name, .username, [class*="name"]');
+                                if (nameEl) name = nameEl.innerText;
+                            }
+                            if (!name) {
+                                try {
+                                    const p = new URL(e.href).pathname.replace(/^\\//, '');
+                                    if (!p.includes('/')) name = p;
+                                } catch(err) {}
+                            }
+                            return [e.href, (name || '').trim()];
+                        }).filter(Boolean)''')
+
                         m_added = 0
                         seen_models = set()
-                        for h, inner, tit in raw_anchors:
+                        for h, display_name in cards_data:
                             if h.startswith(p_origin + '/'):
                                 sub = h[len(p_origin) + 1:].split('?')[0].split('#')[0]
-                                if sub and '/' not in sub and not _is_nav_path(sub):
+                                if sub and '/' not in sub and sub.lower() not in _NAV_BLACKLIST and not sub.isdigit() and len(sub) <= 32:
                                     if h not in seen_urls and sub not in seen_models:
                                         seen_urls.add(h)
                                         seen_models.add(sub)
-                                        display_name = (inner or tit).split('\n')[0].strip() or sub
+                                        disp = display_name or sub
                                         results.append({
                                             "url": h,
                                             "category": "live_room",
                                             "ext": "web",
                                             "size": 0,
-                                            "label": f"📡 [在线直播间] 《{display_name}》 实时互动",
+                                            "label": f"📡 [在线直播间] 《{disp}》 实时互动",
                                             "source_engine": "实时直播间导航",
                                             "referer": target_url
                                         })

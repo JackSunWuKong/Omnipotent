@@ -2182,11 +2182,11 @@ class MainWindow(QMainWindow):
         pd_layout.setContentsMargins(20, 16, 20, 16)
         pd_layout.setSpacing(10)
 
-        pd_title = QLabel("📡 正在用真实浏览器进入直播间嗅探（请稍候）...")
+        pd_title = QLabel("📡 正在后台智能解析并直连直播流...")
         pd_title.setStyleSheet("font-size: 14px; font-weight: bold; color: #58a6ff;")
         pd_layout.addWidget(pd_title)
 
-        pd_lbl = QLabel("⏳ 第1步：启动无头浏览器（约5-10秒）")
+        pd_lbl = QLabel("⏳ 正在自动穿透房间并捕获高清流，稍候立即开播...")
         pd_lbl.setWordWrap(True)
         pd_layout.addWidget(pd_lbl)
 

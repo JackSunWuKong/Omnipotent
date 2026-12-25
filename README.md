@@ -96,6 +96,9 @@ universal_scraper/
 ├── downloader.py              # 多线程 206 断点续传、yt-dlp/FFmpeg 流合并与全本抓书引擎
 ├── player_server.py           # 本地流媒体代理服务（连接池复用、流式转发与广告过滤）
 ├── play_engine.py             # ffplay / 系统播放器独立解码调度
+├── page_batch.py              # 本地离线 HTML 正文提取与 SQLite 批量任务状态库
+├── page_batch_ui.py           # 离线采集弹窗 UI 与增量对比导出
+├── scan_delta.py              # 检索结果清洗、相关性提示与历史增量对比
 ├── i18n.py                    # 国际化管理总线（支持中/英/繁/日/韩）
 ├── build_exe.py               # Windows 本地 PyInstaller 单文件打包脚本
 ├── build_for_windows.bat      # Windows 一键全自动依赖安装与打包脚本
@@ -106,13 +109,13 @@ universal_scraper/
 
 ---
 
-## 🆕 更新说明（Bug 修复与爬虫性能升级）
+## 🆕 更新说明（UI 排版重构、Bug 修复与爬虫升级）
 
+- **UI 排版与审美全面重构**：主窗口与「离线采集」弹窗升级为统一 `#f4f6f9` 浅灰画布 + 扁平圆角白底卡片层级，消除 `QGroupBox` 边框嵌套与七彩按钮碰撞；主搜索输入框内置无边框原生 macOS `NSTextField`；表格关闭行号/网格/折行并启用单行右侧省略号与完整 `ToolTip`、重筛显式销毁旧 `cellWidget` 消除按钮残影；新增可折叠运行日志抽屉，同步修复 `☁️` 变体选择符在 Qt 5.15 macOS 下的乱码及 `Consolas` 字体警告。
+- **离线采集与增量变化对比**：新增 [page_batch.py](page_batch.py)、[page_batch_ui.py](page_batch_ui.py) 与 [scan_delta.py](scan_delta.py)，支持本地 HTML 安全提取（无网络/脚本执行）、SQLite 断点续传与同页重复采集变化对比，以及扫描历史增量追踪与脏数据清洗。
 - **macOS 原生中文输入法彻底修复**：修正 `QApplication` 之前抢先初始化 `NSApplication` 破坏 `QNSApplication` 的缺陷，并在 macOS 下通过 `QWindow.fromWinId` 嵌入真正原生的 `AppKit.NSTextField`（支持搜狗/系统拼音候选框上屏与 `Cmd+A/C/V/X/Z` 快捷键），同时覆盖主搜索框与小说目录检索框。
 - **爬虫内核性能与连接复用升级**：新增 [http_client.py](http_client.py) 统一复用 `httpx.Client` 连接池、切换 `lxml` 解析器、引入主机级熔断器（`HostCircuitBreaker`）与 120s 检索 `TTLCache`；Playwright 嗅探引入自适应早停、资源拦截加速与 `try...finally` 进程回收。
-- **搜索调度与准确率修复**：修复 `deep_dive` 默认勾选短路屏蔽定向分类、语义推理与评分测活的问题；新增 GitHub 开源仓库检索；修复 `/play/?` 参数污染、软件详情页正则误探测、`autonomous_agent` 诱骗 `.exe` 漏放、以及小说正文英文词末 `'r'` 误截断等 Bug。
-- **下载与流媒体代理修复**：修复多线程分块重试偏移错位与忽略 `Range` 返回 `200` 导致的 8 倍文件损坏；代理改为非 m3u8 媒体流式 `64KB` 分块转发、使用重定向后最终 URL 重写 `#EXT-X-KEY` / `#EXT-X-MAP` / `#EXT-X-MEDIA`，并修复 `ad_` 误删正片分片的问题。
-- **播放器与弹窗稳定性**：播放/预览弹窗支持异步启动代理、`stream_vision_analyzer` 实测片头跳过、`Esc`/关闭完全停播与定时器清理。
+- **搜索调度、下载与准确率修复**：修复 `deep_dive` 默认勾选短路屏蔽定向分类、语义推理与评分测活的问题；新增 GitHub 开源仓库检索；严格校验多线程 `206 Partial Content` 的 `Content-Range` 与 `Content-Encoding: identity` 防止分片越界损坏；修复本地代理流式转发、`ad_` 误删正片分片及弹窗停播清理。
 
 ---
 
@@ -208,11 +211,13 @@ Standard search engines (such as Google, Bing, or Baidu) are merely **hyperlink 
 
 ---
 
-## 🆕 Recent Updates (Bug Fixes & Crawler Upgrades)
+## 🆕 Recent Updates (UI Redesign, Bug Fixes & Crawler Upgrades)
 
+- **UI Layout & Visual Redesign**: Replaced nested `QGroupBox` borders and clashing button colors with a clean `#f4f6f9` canvas, flat white cards, borderless native `NSTextField` search container, single-line elided table rows with full `ToolTip`s and orphan `cellWidget` cleanup, a collapsible bottom log drawer, cohesive `BatchDialog` layout stretch, and clean macOS Qt emoji/font rendering.
+- **Offline HTML Batch Extraction & Scan Delta**: Added `page_batch.py`, `page_batch_ui.py`, and `scan_delta.py` for offline HTML article parsing backed by SQLite state tracking, incremental scan diffs, and result sanitization.
 - **macOS Native Chinese IME Fix**: Fixed premature `NSApplication.sharedApplication()` initialization before `QApplication` and embedded native `AppKit.NSTextField` via `QWindow.fromWinId` on macOS (supporting Sogou / built-in Pinyin candidate windows and `Cmd+A/C/V/X/Z`), resolving the inability to type Chinese on modern macOS + Qt 5.15.
 - **Crawler Performance & Connection Pooling**: Added `http_client.py` with a shared `httpx.Client` pool, `lxml` parsing, host circuit breaker, and TTL search cache; added GitHub open-source repository search, adaptive Playwright waiting, and guaranteed browser cleanup.
-- **Reliability Fixes**: Fixed `deep_dive` short-circuiting category hints and semantic reasoning, fixed multi-threaded `Range` retry offset corruption and non-`206` fallback, switched `player_server.py` to streaming range forwarding and safe HLS ad filtering, and fixed background audio/timer leaks on dialog close/`Esc`.
+- **Reliability Fixes**: Enforced strict `Content-Range` / `identity` validation on multi-threaded `206` range chunks, fixed `deep_dive` short-circuiting category hints and semantic reasoning, switched `player_server.py` to streaming range forwarding and safe HLS ad filtering, and fixed background audio/timer leaks on dialog close/`Esc`.
 
 ---
 

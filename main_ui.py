@@ -33,7 +33,7 @@ from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QLineEdit, QPushButton, QCheckBox, QTableWidget,
     QTableWidgetItem, QHeaderView, QFileDialog, QTextEdit, QPlainTextEdit,
-    QProgressBar, QSplitter, QGroupBox, QMessageBox, QDialog,
+    QProgressBar, QSplitter, QGroupBox, QFrame, QSizePolicy, QMessageBox, QDialog,
     QTabWidget, QSlider, QStyle, QStyleOptionSlider, QScrollArea, QStackedWidget, QComboBox,
     QListWidget, QListWidgetItem, QTextBrowser
 )
@@ -46,6 +46,8 @@ from PyQt5.QtMultimedia import QMediaPlayer, QMediaContent
 from PyQt5.QtMultimediaWidgets import QVideoWidget
 
 from sniffer_engine import SnifferEngine
+from scan_delta import ScanHistory, category_hint, clean_results, similar_titles
+from page_batch_ui import open_batch
 from downloader import Downloader, format_speed, format_eta
 from resource_searcher import ResourceSearcher
 from player_server import get_proxy_stream_url
@@ -86,12 +88,11 @@ def open_media_with_system(media_source: str):
         return False
 
 
-class ChineseFriendlyLineEdit(QWidget):
+class ChineseFriendlyLineEdit(QFrame):
     """
-    真正原生输入法适配单行输入框：
-    - macOS 下通过 QWindow.fromWinId + createWindowContainer 嵌入真正的 AppKit NSTextField，
-      直连系统 NSTextView / IMK（彻底解决 Qt 5.15 QNSView 在新版 macOS 上中文输入法失效/不上屏问题），
-      支持 Cmd+C/V/X/A/Z 快捷键及搜狗/原生拼音选词后回车安全提交。
+    真正原生输入法适配单行输入框（圆角无边无缝集成样式）：
+    - macOS 下通过 QWindow.fromWinId + createWindowContainer 嵌入无原生边框的 AppKit NSTextField，
+      直连系统 NSTextView / IMK，支持 Cmd+C/V/X/A/Z 快捷键及搜狗/原生拼音选词后回车安全提交。
     - Windows/Linux 或缺少 PyObjC 时自动回退为标准 QLineEdit。
     """
     returnPressed = pyqtSignal()
@@ -99,10 +100,22 @@ class ChineseFriendlyLineEdit(QWidget):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.setFixedHeight(34)
+        self.setObjectName("InputCard")
+        self.setFixedHeight(36)
+        self.setStyleSheet("""
+            QFrame#InputCard {
+                background-color: #ffffff;
+                border: 1.5px solid #cbd5e1;
+                border-radius: 8px;
+            }
+            QFrame#InputCard:hover {
+                border: 1.5px solid #94a3b8;
+            }
+        """)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(10, 7, 10, 6)
         layout.setSpacing(0)
+        self._layout = layout
 
         self._native_tf = None
         self._delegate = None
@@ -114,7 +127,7 @@ class ChineseFriendlyLineEdit(QWidget):
                 import objc
                 from AppKit import (
                     NSTextField, NSMakeRect, NSColor, NSFont,
-                    NSTextFieldSquareBezel, NSApplication, NSEventModifierFlagCommand,
+                    NSFocusRingTypeNone, NSApplication, NSEventModifierFlagCommand,
                     NSEventModifierFlagShift
                 )
                 from Foundation import NSObject
@@ -173,15 +186,16 @@ class ChineseFriendlyLineEdit(QWidget):
                 tf_cls = globals()["_OmniNativeTextField"]
                 del_cls = globals()["_OmniTextFieldDelegate"]
 
-                tf = tf_cls.alloc().initWithFrame_(NSMakeRect(0, 0, 400, 34))
-                tf.setBezeled_(True)
-                tf.setBezelStyle_(NSTextFieldSquareBezel)
+                tf = tf_cls.alloc().initWithFrame_(NSMakeRect(0, 0, 400, 24))
+                tf.setBezeled_(False)
+                tf.setBordered_(False)
+                tf.setFocusRingType_(NSFocusRingTypeNone)
                 tf.setEditable_(True)
                 tf.setSelectable_(True)
                 tf.setDrawsBackground_(True)
                 tf.setBackgroundColor_(NSColor.whiteColor())
-                tf.setTextColor_(NSColor.colorWithRed_green_blue_alpha_(0.14, 0.16, 0.18, 1.0))
-                tf.setFont_(NSFont.systemFontOfSize_(13.0))
+                tf.setTextColor_(NSColor.colorWithRed_green_blue_alpha_(0.06, 0.09, 0.16, 1.0))
+                tf.setFont_(NSFont.systemFontOfSize_(13.5))
                 if tf.cell() is not None:
                     tf.cell().setUsesSingleLineMode_(True)
                     tf.cell().setScrollable_(True)
@@ -202,26 +216,29 @@ class ChineseFriendlyLineEdit(QWidget):
             except Exception:
                 pass
 
+        layout.setContentsMargins(6, 2, 6, 2)
         le = QLineEdit(self)
         le.setAttribute(Qt.WA_InputMethodEnabled, True)
         le.setFocusPolicy(Qt.StrongFocus)
         le.setStyleSheet("""
             QLineEdit {
-                background-color: #ffffff;
-                color: #24292e;
-                border: 1px solid #d1d5db;
-                border-radius: 4px;
-                padding: 4px 8px;
-                font-size: 13px;
-            }
-            QLineEdit:focus {
-                border: 1.5px solid #2196F3;
+                background-color: transparent;
+                color: #0f172a;
+                border: none;
+                padding: 2px 4px;
+                font-size: 13.5px;
             }
         """)
         le.returnPressed.connect(self.returnPressed.emit)
         le.textChanged.connect(self.textChanged.emit)
         layout.addWidget(le)
         self._line_edit = le
+
+    def setFixedHeight(self, h: int):
+        super().setFixedHeight(h)
+        if hasattr(self, "_layout") and self._native_tf is not None:
+            pad_v = max(4, (h - 22) // 2)
+            self._layout.setContentsMargins(12, pad_v, 12, max(4, pad_v - 1))
 
     def setPlaceholderText(self, text: str):
         if self._native_tf is not None:
@@ -1645,6 +1662,7 @@ class MainWindow(QMainWindow):
         self.signals.download_finished.connect(self.on_download_finished)
 
         self.all_resources = []
+        self.row_checks = {}
         self.downloaded_video_files = []
         self.save_dir = os.path.join(os.path.expanduser("~"), "Downloads", "UniversalScraper")
         os.makedirs(self.save_dir, exist_ok=True)
@@ -1655,100 +1673,200 @@ class MainWindow(QMainWindow):
 
     def init_ui(self):
         central_widget = QWidget()
+        central_widget.setObjectName("MainCanvas")
         self.setCentralWidget(central_widget)
-        main_layout = QVBoxLayout(central_widget)
 
-        # 1. 顶部 OmniFinder 极速接入控制台
-        self.omni_group = QGroupBox()
-        self.omni_group.setStyleSheet("""
-            QGroupBox {
-                font-weight: bold;
-                border: 2px solid #2196F3;
-                border-radius: 8px;
-                margin-top: 8px;
-                padding-top: 14px;
-                background-color: #f8faff;
+        central_widget.setStyleSheet("""
+            QWidget#MainCanvas {
+                background-color: #f4f6f9;
+                font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;
             }
-            QGroupBox::title {
-                subcontrol-origin: margin;
-                left: 14px;
-                padding: 0 5px;
-                color: #1976D2;
+            QFrame#Card, QFrame#SidebarCard {
+                background-color: #ffffff;
+                border: 1px solid #e2e8f0;
+                border-radius: 10px;
             }
-        """)
-        omni_layout = QVBoxLayout(self.omni_group)
-
-        input_row = QHBoxLayout()
-        self.omni_input = ChineseFriendlyLineEdit()
-        self.omni_input.setFixedHeight(38)
-        self.omni_input.returnPressed.connect(self.start_universal_action)
-        input_row.addWidget(self.omni_input)
-
-        self.btn_omni = QPushButton()
-        self.btn_omni.setFixedHeight(38)
-        self.btn_omni.setStyleSheet("""
+            QLabel#SectionTitle {
+                color: #475569;
+                font-size: 12px;
+                font-weight: 700;
+                letter-spacing: 0.3px;
+            }
+            QLabel#BrandTitle {
+                color: #0f172a;
+                font-size: 15px;
+                font-weight: 700;
+            }
+            QLabel#BrandBadge {
+                background-color: #eff6ff;
+                color: #2563eb;
+                border: 1px solid #bfdbfe;
+                border-radius: 10px;
+                padding: 2px 9px;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            QCheckBox {
+                color: #334155;
+                font-size: 12.5px;
+                spacing: 6px;
+                padding: 3px 2px;
+            }
             QPushButton {
-                background-color: #1976D2;
-                color: white;
-                font-size: 14px;
-                font-weight: bold;
-                padding: 0 20px;
-                border-radius: 4px;
+                background-color: #f8fafc;
+                color: #1e293b;
+                border: 1px solid #cbd5e1;
+                border-radius: 6px;
+                padding: 5px 12px;
+                font-size: 12px;
+                font-weight: 600;
             }
             QPushButton:hover {
-                background-color: #1565C0;
+                background-color: #f1f5f9;
+                border-color: #94a3b8;
             }
-            QPushButton:pressed {
-                background-color: #0D47A1;
+            QPushButton:disabled {
+                color: #94a3b8;
+                background-color: #f8fafc;
+                border-color: #e2e8f0;
             }
-        """)
-        self.btn_omni.clicked.connect(self.start_universal_action)
-        input_row.addWidget(self.btn_omni)
-        omni_layout.addLayout(input_row)
-
-        # 辅助功能与状态选项
-        options_row = QHBoxLayout()
-        self.force_browser_chk = QCheckBox()
-        self.force_browser_chk.setStyleSheet("color: #555; font-size: 12px;")
-        options_row.addWidget(self.force_browser_chk)
-
-        self.chk_deep_dive = QCheckBox()
-        self.chk_deep_dive.setChecked(True)
-        self.chk_deep_dive.setStyleSheet("color: #0277BD; font-weight: bold; font-size: 12px; margin-left: 12px;")
-        options_row.addWidget(self.chk_deep_dive)
-
-        options_row.addStretch()
-
-        self.lbl_tip = QLabel()
-        self.lbl_tip.setStyleSheet("color: #666; font-size: 12px; font-style: italic;")
-        options_row.addWidget(self.lbl_tip)
-
-        # 全局语言即时切换下拉框
-        self.lang_label = QLabel()
-        self.lang_label.setStyleSheet("color: #333; font-weight: bold; font-size: 12px; margin-left: 12px;")
-        options_row.addWidget(self.lang_label)
-
-        self.lang_combo = QComboBox()
-        self.lang_combo.setStyleSheet("""
+            QPushButton#PrimaryBtn {
+                background-color: #2563eb;
+                color: #ffffff;
+                border: 1px solid #2563eb;
+                border-radius: 8px;
+                font-size: 13.5px;
+                font-weight: 700;
+                padding: 0 20px;
+            }
+            QPushButton#PrimaryBtn:hover {
+                background-color: #1d4ed8;
+                border-color: #1d4ed8;
+            }
+            QPushButton#PrimaryBtn:pressed {
+                background-color: #1e40af;
+            }
+            QPushButton#PrimaryBtn:disabled {
+                background-color: #93c5fd;
+                border-color: #93c5fd;
+                color: #ffffff;
+            }
+            QPushButton#SuccessBtn {
+                background-color: #059669;
+                color: #ffffff;
+                border: 1px solid #059669;
+                border-radius: 6px;
+                font-size: 12.5px;
+                font-weight: 700;
+                padding: 6px 16px;
+            }
+            QPushButton#SuccessBtn:hover {
+                background-color: #047857;
+                border-color: #047857;
+            }
+            QPushButton#SuccessBtn:disabled {
+                background-color: #a7f3d0;
+                border-color: #a7f3d0;
+                color: #ffffff;
+            }
             QComboBox {
-                background-color: #ffffff;
-                color: #1976D2;
-                font-weight: bold;
-                border: 1.5px solid #2196F3;
-                border-radius: 4px;
-                padding: 3px 10px;
+                background-color: #f8fafc;
+                color: #1e293b;
+                font-weight: 600;
+                border: 1px solid #cbd5e1;
+                border-radius: 6px;
+                padding: 4px 10px;
                 font-size: 12px;
-                min-width: 110px;
+                min-width: 112px;
+            }
+            QComboBox:hover {
+                border-color: #94a3b8;
             }
             QComboBox::drop-down {
                 border: none;
+                width: 18px;
             }
             QComboBox QAbstractItemView {
                 background-color: #ffffff;
-                selection-background-color: #e3f2fd;
-                selection-color: #1976D2;
+                border: 1px solid #cbd5e1;
+                selection-background-color: #eff6ff;
+                selection-color: #1d4ed8;
+            }
+            QLineEdit#ReadonlyPath {
+                background-color: #f8fafc;
+                color: #475569;
+                border: 1px solid #e2e8f0;
+                border-radius: 6px;
+                padding: 5px 10px;
+                font-size: 12px;
+            }
+            QTableWidget {
+                background-color: #ffffff;
+                alternate-background-color: #fafbfc;
+                color: #0f172a;
+                border: 1px solid #e2e8f0;
+                border-radius: 8px;
+                gridline-color: transparent;
+                selection-background-color: #eff6ff;
+                selection-color: #0f172a;
+                font-size: 12.5px;
+            }
+            QTableWidget::item {
+                padding: 4px 8px;
+                border-bottom: 1px solid #f1f5f9;
+            }
+            QHeaderView::section {
+                background-color: #f8fafc;
+                color: #475569;
+                font-weight: 700;
+                font-size: 12px;
+                padding: 8px 8px;
+                border: none;
+                border-bottom: 1px solid #e2e8f0;
+            }
+            QSplitter::handle {
+                background-color: transparent;
+                width: 8px;
             }
         """)
+
+        main_layout = QVBoxLayout(central_widget)
+        main_layout.setContentsMargins(14, 12, 14, 12)
+        main_layout.setSpacing(10)
+
+        # 1. 顶部 OmniFinder 极简搜索卡片（品牌栏 + 主搜索框 + 紧凑开关栏）
+        self.omni_group = QFrame()
+        self.omni_group.setObjectName("Card")
+        self.omni_group.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        omni_layout = QVBoxLayout(self.omni_group)
+        omni_layout.setContentsMargins(16, 12, 16, 12)
+        omni_layout.setSpacing(10)
+
+        brand_row = QHBoxLayout()
+        brand_row.setSpacing(10)
+        self.brand_title = QLabel("OmniFinder · 万象探索")
+        self.brand_title.setObjectName("BrandTitle")
+        brand_row.addWidget(self.brand_title)
+
+        self.brand_badge = QLabel("智能协议嗅探 · 多源聚合")
+        self.brand_badge.setObjectName("BrandBadge")
+        brand_row.addWidget(self.brand_badge)
+
+        brand_row.addStretch()
+
+        self.page_batch_button = QPushButton("离线采集")
+        self.page_batch_button.setFixedHeight(28)
+        self.page_batch_button.setCursor(Qt.PointingHandCursor)
+        self.page_batch_button.setToolTip("打开本地 HTML 批量离线采集与增量对比任务库")
+        self.page_batch_button.clicked.connect(lambda checked=False: open_batch(self))
+        brand_row.addWidget(self.page_batch_button)
+
+        self.lang_label = QLabel()
+        self.lang_label.setStyleSheet("color: #64748b; font-size: 12px; font-weight: 600; margin-left: 4px;")
+        brand_row.addWidget(self.lang_label)
+
+        self.lang_combo = QComboBox()
+        self.lang_combo.setFixedHeight(28)
         for code_item, name_item in get_i18n().get_supported_languages():
             self.lang_combo.addItem(name_item, code_item)
         curr_code = get_i18n().current_lang
@@ -1756,18 +1874,63 @@ class MainWindow(QMainWindow):
         if idx >= 0:
             self.lang_combo.setCurrentIndex(idx)
         self.lang_combo.currentIndexChanged.connect(self.on_language_changed)
-        options_row.addWidget(self.lang_combo)
+        brand_row.addWidget(self.lang_combo)
+        omni_layout.addLayout(brand_row)
 
+        input_row = QHBoxLayout()
+        input_row.setSpacing(10)
+        self.omni_input = ChineseFriendlyLineEdit()
+        self.omni_input.setFixedHeight(40)
+        self.omni_input.returnPressed.connect(self.start_universal_action)
+        input_row.addWidget(self.omni_input, 1)
+
+        self.btn_omni = QPushButton()
+        self.btn_omni.setObjectName("PrimaryBtn")
+        self.btn_omni.setFixedHeight(40)
+        self.btn_omni.setCursor(Qt.PointingHandCursor)
+        self.btn_omni.clicked.connect(self.start_universal_action)
+        input_row.addWidget(self.btn_omni)
+        omni_layout.addLayout(input_row)
+
+        options_row = QHBoxLayout()
+        options_row.setSpacing(14)
+        self.force_browser_chk = QCheckBox()
+        options_row.addWidget(self.force_browser_chk)
+
+        self.chk_deep_dive = QCheckBox()
+        self.chk_deep_dive.setChecked(True)
+        self.chk_deep_dive.setStyleSheet("color: #1d4ed8; font-weight: 600;")
+        options_row.addWidget(self.chk_deep_dive)
+
+        options_row.addStretch()
+
+        self.lbl_tip = QLabel()
+        self.lbl_tip.setStyleSheet("color: #64748b; font-size: 11.5px;")
+        options_row.addWidget(self.lbl_tip)
         omni_layout.addLayout(options_row)
+
         main_layout.addWidget(self.omni_group)
 
-
-        # 2. 中部主体（分类筛选 + 资源表格）
+        # 2. 中部核心工作区（左侧简洁分类边栏 + 右侧资源表格卡片）
         splitter = QSplitter(Qt.Horizontal)
+        splitter.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
-        # 左侧筛选
-        self.filter_group = QGroupBox()
+        self.filter_group = QFrame()
+        self.filter_group.setObjectName("SidebarCard")
+        self.filter_group.setMinimumWidth(206)
+        self.filter_group.setMaximumWidth(236)
         filter_layout = QVBoxLayout(self.filter_group)
+        filter_layout.setContentsMargins(14, 14, 14, 14)
+        filter_layout.setSpacing(6)
+
+        self.lbl_filter_title = QLabel()
+        self.lbl_filter_title.setObjectName("SectionTitle")
+        filter_layout.addWidget(self.lbl_filter_title)
+
+        filter_divider = QFrame()
+        filter_divider.setFrameShape(QFrame.HLine)
+        filter_divider.setStyleSheet("background-color: #f1f5f9; max-height: 1px; margin: 2px 0 4px 0;")
+        filter_layout.addWidget(filter_divider)
 
         self.chk_video = QCheckBox()
         self.chk_video.setChecked(True)
@@ -1796,150 +1959,227 @@ class MainWindow(QMainWindow):
 
         filter_layout.addStretch()
 
+        sel_row = QHBoxLayout()
+        sel_row.setSpacing(6)
         self.btn_select_all = QPushButton()
+        self.btn_select_all.setCursor(Qt.PointingHandCursor)
+        self.btn_select_all.setStyleSheet("padding: 4px 6px; font-size: 11.5px;")
         self.btn_select_all.clicked.connect(self.select_all_items)
-        filter_layout.addWidget(self.btn_select_all)
+        sel_row.addWidget(self.btn_select_all)
 
         self.btn_deselect_all = QPushButton()
+        self.btn_deselect_all.setCursor(Qt.PointingHandCursor)
+        self.btn_deselect_all.setStyleSheet("padding: 4px 6px; font-size: 11.5px;")
         self.btn_deselect_all.clicked.connect(self.deselect_all_items)
-        filter_layout.addWidget(self.btn_deselect_all)
+        sel_row.addWidget(self.btn_deselect_all)
+        filter_layout.addLayout(sel_row)
 
         splitter.addWidget(self.filter_group)
 
-        # 右侧表格
-        self.table_group = QGroupBox()
+        # 右侧表格卡片
+        self.table_group = QFrame()
+        self.table_group.setObjectName("Card")
         table_layout = QVBoxLayout(self.table_group)
+        table_layout.setContentsMargins(14, 12, 14, 12)
+        table_layout.setSpacing(8)
+
+        table_header_row = QHBoxLayout()
+        table_header_row.setSpacing(10)
+        self.lbl_table_title = QLabel()
+        self.lbl_table_title.setObjectName("SectionTitle")
+        table_header_row.addWidget(self.lbl_table_title)
+
+        self.stats_label = QLabel()
+        self.stats_label.setStyleSheet("color: #2563eb; font-weight: 600; font-size: 12px; margin-left: 6px;")
+        table_header_row.addWidget(self.stats_label)
+        table_header_row.addStretch()
+
+        self.scan_history = ScanHistory()
+        self.scan_task = None
+        self.delta = None
+        self.btn_delta = QPushButton(tr("delta_title"))
+        self.btn_delta.setFixedHeight(28)
+        self.btn_delta.setCursor(Qt.PointingHandCursor)
+        self.btn_delta.setEnabled(False)
+        self.btn_delta.clicked.connect(self.show_scan_delta)
+        table_header_row.addWidget(self.btn_delta)
+
+        self.btn_export_data = QPushButton()
+        self.btn_export_data.setFixedHeight(28)
+        self.btn_export_data.setCursor(Qt.PointingHandCursor)
+        self.btn_export_data.clicked.connect(self.export_scraped_data)
+        table_header_row.addWidget(self.btn_export_data)
+        table_layout.addLayout(table_header_row)
 
         self.table = QTableWidget()
         self.table.setColumnCount(6)
-        # 坚决杜绝列宽被拉扯挤压导致的按钮折叠与横杠省略：严格锁定各关键列固定宽
+        self.table.setShowGrid(False)
+        self.table.setAlternatingRowColors(True)
+        self.table.setWordWrap(False)
+        self.table.setTextElideMode(Qt.ElideRight)
+        self.table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(44)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Fixed)
-        self.table.setColumnWidth(0, 48)
+        self.table.setColumnWidth(0, 44)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Fixed)
-        self.table.setColumnWidth(2, 130)
+        self.table.setColumnWidth(2, 158)
         self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Fixed)
-        self.table.setColumnWidth(3, 90)
+        self.table.setColumnWidth(3, 120)
         self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.Fixed)
-        self.table.setColumnWidth(4, 230)
+        self.table.setColumnWidth(4, 212)
         self.table.horizontalHeader().setSectionResizeMode(5, QHeaderView.Interactive)
-        self.table.setColumnWidth(5, 120)
-        self.table.horizontalHeader().setMinimumSectionSize(48)
-        self.table.verticalHeader().setDefaultSectionSize(40)
+        self.table.setColumnWidth(5, 130)
+        self.table.horizontalHeader().setMinimumSectionSize(44)
         self.table.itemDoubleClicked.connect(self.on_table_double_clicked)
         self.table.itemChanged.connect(self.update_summary_stats)
-        table_layout.addWidget(self.table)
-
-        # 表格下方实时统计标签与八爪鱼级结构化数据导出工具栏
-        stats_bar_layout = QHBoxLayout()
-        self.stats_label = QLabel()
-        self.stats_label.setStyleSheet("color: #0366d6; font-weight: bold; padding: 4px;")
-        stats_bar_layout.addWidget(self.stats_label)
-        stats_bar_layout.addStretch()
-
-        self.btn_export_data = QPushButton()
-        self.btn_export_data.setStyleSheet("""
-            QPushButton {
-                background-color: #0288D1;
-                color: #ffffff;
-                font-weight: bold;
-                padding: 5px 12px;
-                border-radius: 4px;
-                font-size: 12px;
-            }
-            QPushButton:hover { background-color: #0277bd; }
-        """)
-        self.btn_export_data.clicked.connect(self.export_scraped_data)
-        stats_bar_layout.addWidget(self.btn_export_data)
-        table_layout.addLayout(stats_bar_layout)
+        table_layout.addWidget(self.table, 1)
 
         splitter.addWidget(self.table_group)
-        splitter.setStretchFactor(0, 1)
-        splitter.setStretchFactor(1, 4)
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
 
-        main_layout.addWidget(splitter, 4)
+        main_layout.addWidget(splitter, 1)
 
-        # 3. 底部下载与路径设置
-        self.bottom_group = QGroupBox()
+        # 3. 底部下载工具栏卡片
+        self.bottom_group = QFrame()
+        self.bottom_group.setObjectName("Card")
+        self.bottom_group.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         bottom_layout = QVBoxLayout(self.bottom_group)
+        bottom_layout.setContentsMargins(14, 10, 14, 10)
+        bottom_layout.setSpacing(8)
 
         path_layout = QHBoxLayout()
+        path_layout.setSpacing(8)
         self.lbl_save_dir = QLabel()
+        self.lbl_save_dir.setStyleSheet("color: #475569; font-weight: 600; font-size: 12px;")
         path_layout.addWidget(self.lbl_save_dir)
+
         self.path_display = QLineEdit(self.save_dir)
+        self.path_display.setObjectName("ReadonlyPath")
         self.path_display.setReadOnly(True)
-        path_layout.addWidget(self.path_display)
+        path_layout.addWidget(self.path_display, 1)
 
         self.btn_change_path = QPushButton()
+        self.btn_change_path.setFixedHeight(30)
+        self.btn_change_path.setCursor(Qt.PointingHandCursor)
         self.btn_change_path.clicked.connect(self.choose_save_dir)
         path_layout.addWidget(self.btn_change_path)
 
         self.btn_open_folder = QPushButton()
+        self.btn_open_folder.setFixedHeight(30)
+        self.btn_open_folder.setCursor(Qt.PointingHandCursor)
         self.btn_open_folder.clicked.connect(self.open_download_folder)
         path_layout.addWidget(self.btn_open_folder)
 
         self.btn_start_download = QPushButton()
-        self.btn_start_download.setStyleSheet("background-color: #4CAF50; color: white; font-weight: bold; padding: 6px 14px;")
+        self.btn_start_download.setObjectName("SuccessBtn")
+        self.btn_start_download.setFixedHeight(32)
+        self.btn_start_download.setCursor(Qt.PointingHandCursor)
         self.btn_start_download.clicked.connect(self.start_download)
         path_layout.addWidget(self.btn_start_download)
 
         bottom_layout.addLayout(path_layout)
 
-        # 高性能下载监控仪表盘（进度百分比 + 实时下载速率 + 精准剩余时间）
         progress_info_layout = QHBoxLayout()
+        progress_info_layout.setSpacing(10)
         self.progress_bar = QProgressBar()
         self.progress_bar.setValue(0)
+        self.progress_bar.setTextVisible(True)
         self.progress_bar.setStyleSheet("""
             QProgressBar {
-                border: 1px solid #ccc;
-                border-radius: 4px;
+                background-color: #f1f5f9;
+                border: none;
+                border-radius: 5px;
                 text-align: center;
-                height: 18px;
-                font-weight: bold;
+                height: 14px;
+                font-size: 10px;
+                font-weight: 700;
+                color: #0f172a;
             }
             QProgressBar::chunk {
-                background-color: #4CAF50;
-                border-radius: 3px;
+                background-color: #10b981;
+                border-radius: 5px;
             }
         """)
-        progress_info_layout.addWidget(self.progress_bar, 3)
+        progress_info_layout.addWidget(self.progress_bar, 1)
 
-        self.speed_label = QLabel("🚀 速率: 0.0 KB/s")
-        self.speed_label.setStyleSheet("color: #0277BD; font-weight: bold; padding: 0 8px; font-size: 12px;")
-        progress_info_layout.addWidget(self.speed_label, 1)
+        self.speed_label = QLabel("🚀 0.0 KB/s")
+        self.speed_label.setStyleSheet("color: #2563eb; font-weight: 600; font-size: 11.5px; min-width: 95px;")
+        progress_info_layout.addWidget(self.speed_label)
 
-        self.eta_label = QLabel("⏱️ 剩余: --:--")
-        self.eta_label.setStyleSheet("color: #555; font-weight: bold; padding: 0 8px; font-size: 12px;")
-        progress_info_layout.addWidget(self.eta_label, 1)
+        self.eta_label = QLabel("⏱ --:--")
+        self.eta_label.setStyleSheet("color: #64748b; font-weight: 600; font-size: 11.5px; min-width: 75px;")
+        progress_info_layout.addWidget(self.eta_label)
 
         bottom_layout.addLayout(progress_info_layout)
-
         main_layout.addWidget(self.bottom_group)
 
-        # 4. 实时日志区域
-        self.log_group = QGroupBox()
+        # 4. 可折叠运行日志抽屉（默认收起仅保留单行实时状态预览，腾出大视野给资源表）
+        self.log_group = QFrame()
+        self.log_group.setObjectName("Card")
+        self.log_group.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
         log_layout = QVBoxLayout(self.log_group)
+        log_layout.setContentsMargins(14, 8, 14, 8)
+        log_layout.setSpacing(6)
+
+        log_header = QHBoxLayout()
+        log_header.setSpacing(8)
+        self.lbl_log_title = QLabel()
+        self.lbl_log_title.setObjectName("SectionTitle")
+        log_header.addWidget(self.lbl_log_title)
+
+        self.lbl_latest_log = QLabel("就绪 · 等待输入网址或关键词")
+        self.lbl_latest_log.setStyleSheet("color: #64748b; font-size: 11.5px;")
+        log_header.addWidget(self.lbl_latest_log, 1)
+
+        self.btn_toggle_log = QPushButton("展开日志 ▾")
+        self.btn_toggle_log.setFixedHeight(24)
+        self.btn_toggle_log.setCursor(Qt.PointingHandCursor)
+        self.btn_toggle_log.setStyleSheet("padding: 2px 10px; font-size: 11px;")
+        self.btn_toggle_log.clicked.connect(self._toggle_log_drawer)
+        log_header.addWidget(self.btn_toggle_log)
+        log_layout.addLayout(log_header)
+
         self.log_text = QTextEdit()
         self.log_text.setReadOnly(True)
+        self.log_text.setVisible(False)
+        self.log_text.setFixedHeight(115)
+        self.log_text.setStyleSheet("""
+            QTextEdit {
+                background-color: #f8fafc;
+                color: #334155;
+                border: 1px solid #e2e8f0;
+                border-radius: 6px;
+                padding: 6px 8px;
+                font-family: Menlo, Monaco, monospace;
+                font-size: 11.5px;
+            }
+        """)
         log_layout.addWidget(self.log_text)
 
-        # 全局悬浮平滑提示条（无感交互，彻底替代打断用户操作的弹窗）
         self.notify_banner = QLabel()
         self.notify_banner.setStyleSheet("""
             QLabel {
-                background-color: #323232;
+                background-color: #0f172a;
                 color: #ffffff;
-                font-weight: bold;
-                padding: 8px 16px;
-                border-radius: 4px;
-                font-size: 13px;
+                font-weight: 600;
+                padding: 7px 14px;
+                border-radius: 6px;
+                font-size: 12.5px;
             }
         """)
         self.notify_banner.setAlignment(Qt.AlignCenter)
         self.notify_banner.setVisible(False)
         log_layout.addWidget(self.notify_banner)
 
-        main_layout.addWidget(self.log_group, 2)
+        main_layout.addWidget(self.log_group)
+
+    def _toggle_log_drawer(self):
+        vis = not self.log_text.isVisible()
+        self.log_text.setVisible(vis)
+        self.btn_toggle_log.setText("收起日志 ▴" if vis else "展开日志 ▾")
 
     def show_toast(self, text: str, duration_ms: int = 4000, bg_color: str = "#2E7D32"):
         """毫秒级全局平滑悬浮提示，不弹模态窗口，0打断用户体验"""
@@ -1966,25 +2206,41 @@ class MainWindow(QMainWindow):
     def update_ui_texts(self):
         """核心全局全方位多语言热切换刷新引擎：0死角无残留同步翻译"""
         self.setWindowTitle(tr("app_title"))
-        self.omni_group.setTitle(tr("omni_title"))
         self.omni_input.setPlaceholderText(tr("omni_placeholder"))
         self.btn_omni.setText(tr("btn_omni"))
-        self.force_browser_chk.setText(tr("chk_force_browser"))
-        self.chk_deep_dive.setText(tr("chk_deep_dive"))
-        self.lbl_tip.setText(tr("lbl_tip"))
+
+        # 开关正文保持简练、不挤占横向空间，详细说明放入 ToolTip
+        force_full = tr("chk_force_browser")
+        self.force_browser_chk.setText(force_full.split(" (")[0].split("（")[0])
+        self.force_browser_chk.setToolTip(force_full)
+
+        deep_full = tr("chk_deep_dive")
+        self.chk_deep_dive.setText(deep_full.split(" (")[0].split("（")[0])
+        self.chk_deep_dive.setToolTip(deep_full)
+
+        tip_full = tr("lbl_tip")
+        self.lbl_tip.setText(tip_full.split("，")[0].split(",")[0])
+        self.lbl_tip.setToolTip(tip_full)
         self.lang_label.setText(tr("lbl_lang"))
 
-        self.filter_group.setTitle(tr("filter_group"))
-        self.chk_video.setText(tr("chk_video"))
-        self.chk_novel.setText(tr("chk_novel"))
-        self.chk_software.setText(tr("chk_software"))
-        self.chk_doc.setText(tr("chk_doc"))
-        self.chk_image.setText(tr("chk_image"))
+        self.lbl_filter_title.setText(tr("filter_group"))
+        for chk, key in (
+            (self.chk_video, "chk_video"),
+            (self.chk_novel, "chk_novel"),
+            (self.chk_software, "chk_software"),
+            (self.chk_doc, "chk_doc"),
+            (self.chk_image, "chk_image"),
+        ):
+            full_txt = tr(key)
+            chk.setText(full_txt.split(" (")[0].split("（")[0])
+            chk.setToolTip(full_txt)
         self.btn_select_all.setText(tr("btn_select_all"))
         self.btn_deselect_all.setText(tr("btn_deselect_all"))
 
-        self.table_group.setTitle(tr("table_group"))
-        self.btn_export_data.setText(tr("btn_export_data"))
+        self.lbl_table_title.setText(tr("table_group").split(" (")[0].split("（")[0])
+        self.btn_export_data.setText(tr("btn_export_data").split(" (")[0].split("（")[0])
+        self.btn_export_data.setToolTip(tr("btn_export_data"))
+        self.btn_delta.setText(tr("delta_title"))
         self.table.setHorizontalHeaderLabels([
             tr("col_check"),
             tr("col_name"),
@@ -1994,30 +2250,34 @@ class MainWindow(QMainWindow):
             tr("col_url")
         ])
 
-        self.bottom_group.setTitle(tr("bottom_group"))
         self.lbl_save_dir.setText(tr("lbl_save_dir"))
         self.btn_change_path.setText(tr("btn_change_dir"))
         self.btn_open_folder.setText(tr("btn_open_dir"))
         self.btn_start_download.setText(tr("btn_start_download"))
-        self.log_group.setTitle(tr("log_group"))
+        self.lbl_log_title.setText(tr("log_group"))
 
-        # 刷新表格内部已生成的行文本与统计信息
         self.filter_table()
 
     def append_log(self, text: str):
         self.log_text.append(text)
+        if hasattr(self, "lbl_latest_log"):
+            first_line = str(text).strip().splitlines()[-1] if str(text).strip() else ""
+            if len(first_line) > 85:
+                first_line = first_line[:82] + "..."
+            if first_line:
+                self.lbl_latest_log.setText(first_line)
 
     def update_progress(self, val: int, speed: float = 0.0, eta: float = 0.0):
         self.progress_bar.setValue(val)
         if hasattr(self, "speed_label") and speed > 0:
-            self.speed_label.setText(f"🚀 速率: {format_speed(speed)}")
+            self.speed_label.setText(f"🚀 {format_speed(speed)}")
         elif hasattr(self, "speed_label") and val >= 100:
-            self.speed_label.setText("🚀 速率: --")
+            self.speed_label.setText("🚀 --")
 
         if hasattr(self, "eta_label") and eta > 0:
-            self.eta_label.setText(f"⏱️ 剩余: {format_eta(eta)}")
+            self.eta_label.setText(f"⏱ {format_eta(eta)}")
         elif hasattr(self, "eta_label") and val >= 100:
-            self.eta_label.setText("⏱️ 剩余: 00:00")
+            self.eta_label.setText("⏱ 00:00")
 
     def choose_save_dir(self):
         dir_path = QFileDialog.getExistingDirectory(self, tr("dialog_choose_dir"), self.save_dir)
@@ -2031,6 +2291,8 @@ class MainWindow(QMainWindow):
         open_media_with_system(self.save_dir)
 
     def start_universal_action(self):
+        if not self.btn_omni.isEnabled():
+            return
         raw_text = self.omni_input.text().strip()
         if not raw_text:
             QMessageBox.warning(self, tr("msg_tip"), tr("msg_input_empty"))
@@ -2038,6 +2300,7 @@ class MainWindow(QMainWindow):
 
         self.btn_omni.setEnabled(False)
         self.all_resources = []
+        self.row_checks = {}
         self.table.setRowCount(0)
 
         # 智能全自动路由决策
@@ -2057,8 +2320,11 @@ class MainWindow(QMainWindow):
 
         force_cdp = self.force_browser_chk.isChecked()
 
+        self.btn_delta.setEnabled(False)
+        self.scan_task = None
         if is_explicit_url or is_bare_domain:
             target_url = raw_text if is_explicit_url else f"https://{raw_text}"
+            self.scan_task = ('page', target_url, force_cdp)
             self.append_log(tr("log_start_url", url=target_url))
             def run_url_worker():
                 try:
@@ -2097,11 +2363,9 @@ class MainWindow(QMainWindow):
             if self.chk_doc.isChecked(): active_cats.append("document")
             if self.chk_image.isChecked(): active_cats.append("image")
 
-            if len(active_cats) == 1:
-                cat_hint = active_cats[0]
-            elif "novel" in active_cats and "video" not in active_cats and "doc" not in active_cats:
-                cat_hint = "novel"
+            cat_hint = category_hint(active_cats)
 
+            self.scan_task = ('search', raw_text, is_deep, cat_hint)
             def run_search_worker():
                 try:
                     searcher = ResourceSearcher(log_cb=self.signals.log_signal.emit)
@@ -2116,10 +2380,63 @@ class MainWindow(QMainWindow):
 
     def on_scan_finished(self, results):
         self.btn_omni.setEnabled(True)
+        results, skipped, bad_sizes = clean_results(results)
         self.all_resources = results
         # 不篡改用户当前的左侧分类筛选勾选，避免后续搜索因残留单项勾选而返回空列表
         self.filter_table()
         self.append_log(tr("log_scan_done", count=len(results)))
+        self.delta = self.scan_history.record(self.scan_task, results) if self.scan_task else None
+        self.scan_task = None
+        self.quality_counts = (skipped, bad_sizes, sum(not r['label'] for r in results))
+        if any(self.quality_counts):
+            self.append_log(tr('quality_stats').format(*self.quality_counts))
+        self.btn_delta.setEnabled(self.delta is not None)
+        if self.delta:
+            self.append_log(self.delta_summary())
+
+    def delta_summary(self):
+        d = self.delta
+        if d.baseline:
+            text = f"{tr('delta_base')} · {tr('delta_unique')}: {d.same}"
+        else:
+            text = ' · '.join(f'{tr(key)}: {count}' for key, count in (
+                ('delta_new', len(d.added)), ('delta_changed', len(d.changed)),
+                ('delta_missing', len(d.missing)), ('delta_same', d.same)))
+        return f"{text} · {tr('delta_dup')}: {d.duplicates}"
+
+    def show_scan_delta(self):
+        if not self.delta:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle(tr('delta_title'))
+        dialog.resize(760, 460)
+        dialog.setStyleSheet("""
+            QDialog { background-color: #f4f6f9; }
+            QPlainTextEdit {
+                background-color: #ffffff;
+                color: #0f172a;
+                border: 1px solid #e2e8f0;
+                border-radius: 8px;
+                padding: 10px;
+                font-family: Menlo, Monaco, monospace;
+                font-size: 12px;
+            }
+        """)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(14, 14, 14, 14)
+        view = QPlainTextEdit(dialog)
+        view.setReadOnly(True)
+        lines = [self.delta_summary(), tr('quality_stats').format(*self.quality_counts)]
+        for key, items in (('delta_new', self.delta.added), ('delta_changed', self.delta.changed),
+                           ('delta_missing', self.delta.missing)):
+            if items:
+                lines.extend(['', f'{tr(key)} ({len(items)})', *items])
+        hints = similar_titles(self.all_resources)
+        lines.extend(['', f'{tr("similar_hint")} ({len(hints)})', *hints])
+        view.setPlainText('\n'.join(lines))
+        layout.addWidget(view)
+        dialog.exec_()
+        dialog.deleteLater()
 
 
     def filter_table(self):
@@ -2151,20 +2468,37 @@ class MainWindow(QMainWindow):
             elif cat == "image" and show_image:
                 filtered.append(r)
 
+        # Track each original row separately, including duplicate URLs and hidden rows.
+        for old_row in range(self.table.rowCount()):
+            old_item = self.table.item(old_row, 0)
+            if old_item is not None:
+                self.row_checks[old_item.data(Qt.UserRole + 1)] = old_item.checkState()
+        indices = {id(item): i for i, item in enumerate(self.all_resources)}
         self.table.blockSignals(True)
+        for old_row in range(self.table.rowCount()):
+            old_w = self.table.cellWidget(old_row, 4)
+            if old_w is not None:
+                self.table.removeCellWidget(old_row, 4)
+                old_w.hide()
+                old_w.deleteLater()
+        self.table.clearContents()
         self.table.setRowCount(len(filtered))
         for row, item in enumerate(filtered):
             # 0. 勾选框
             chk_item = QTableWidgetItem()
             chk_item.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
-            chk_item.setCheckState(Qt.Checked)
+            index = indices[id(item)]
+            chk_item.setCheckState(self.row_checks.get(index, Qt.Checked))
             chk_item.setData(Qt.UserRole, item)
+            chk_item.setData(Qt.UserRole + 1, index)
             self.table.setItem(row, 0, chk_item)
 
             # 1. 整理好的资源名称
             label_text = item.get("label") or os.path.basename(item["url"])
             clean_name = label_text.replace(".m3u8", "").replace(".mp4", "")
-            self.table.setItem(row, 1, QTableWidgetItem(clean_name))
+            name_item = QTableWidgetItem(clean_name)
+            name_item.setToolTip(clean_name)
+            self.table.setItem(row, 1, name_item)
 
             # 2. 类型说明
             raw_c = item.get("category", "")
@@ -2176,7 +2510,9 @@ class MainWindow(QMainWindow):
                 cat_desc = "🟡 互动直播 (带门票/菜单)"
             elif "门票/收费直播间" in clean_name:
                 cat_desc = "🔒 收费直播间 (需门票/进入)"
-            self.table.setItem(row, 2, QTableWidgetItem(cat_desc))
+            cat_item = QTableWidgetItem(cat_desc)
+            cat_item.setToolTip(cat_desc)
+            self.table.setItem(row, 2, cat_item)
 
             # 3. 资源大小展示
             size_val = item.get("size", 0)
@@ -2184,67 +2520,81 @@ class MainWindow(QMainWindow):
             size_display = "实时直播" if ("直播" in cat_desc or "直播间" in clean_name) else format_size_str(size_val, is_stream=is_stream)
             size_item = QTableWidgetItem(size_display)
             size_item.setTextAlignment(Qt.AlignCenter)
+            size_item.setToolTip(size_display)
             self.table.setItem(row, 3, size_item)
 
-            # 4. 快速操作列（直观的【▶ 立即播放】、【📖 在线阅读】、【☁️ 转存网盘】、【🧲 磁力直通】与【⬇ 下载】）
+            # 4. 快速操作列（协调胶囊按钮：主次分明，克制配色）
             btn_container = QWidget()
-            btn_container.setFixedWidth(222)
+            btn_container.setFixedWidth(204)
             btn_layout = QHBoxLayout(btn_container)
-            btn_layout.setContentsMargins(4, 2, 4, 2)
+            btn_layout.setContentsMargins(4, 4, 4, 4)
             btn_layout.setSpacing(6)
 
-            btn_style_base = "font-weight: bold; padding: 4px 8px; border-radius: 3px; min-width: 75px; min-height: 24px;"
+            btn_style_base = "font-weight: 600; font-size: 11.5px; padding: 3px 10px; border-radius: 5px; min-width: 72px; min-height: 24px;"
+            btn_primary_green = f"background-color: #10b981; color: #ffffff; border: 1px solid #059669; {btn_style_base}"
+            btn_primary_blue = f"background-color: #2563eb; color: #ffffff; border: 1px solid #1d4ed8; {btn_style_base}"
+            btn_secondary_slate = f"background-color: #f8fafc; color: #1e293b; border: 1px solid #cbd5e1; {btn_style_base}"
+            btn_indigo = f"background-color: #6366f1; color: #ffffff; border: 1px solid #4f46e5; {btn_style_base}"
+            btn_amber = f"background-color: #d97706; color: #ffffff; border: 1px solid #b45309; {btn_style_base}"
 
-            # 所有资源统一用播放按钮；live_room/web 后台自动嗅探后播放
             _is_stream_url = any(item["url"].lower().split("?")[0].endswith(e)
                                  for e in [".m3u8", ".mp4", ".flv", ".f4v", ".webm"])
             if item["category"] in ["video", "video_stream", "audio"] or (
                     item.get("category") == "live_room" and _is_stream_url):
                 play_btn = QPushButton(tr("btn_play"))
-                play_btn.setStyleSheet(f"background-color: #00C853; color: white; {btn_style_base}")
+                play_btn.setCursor(Qt.PointingHandCursor)
+                play_btn.setStyleSheet(btn_primary_green)
                 play_btn.clicked.connect(lambda checked, url=item["url"], t=clean_name, ref=item.get("referer", ""): self.play_item_stream(url, t, ref))
                 btn_layout.addWidget(play_btn)
             elif item.get("category") == "live_room" or item.get("ext") == "web":
-                # 直播间入口：直接显示播放按钮，点击后后台自动嗅探流媒体
                 play_btn = QPushButton("▶ 播放")
-                play_btn.setStyleSheet(f"background-color: #00C853; color: white; {btn_style_base}")
+                play_btn.setCursor(Qt.PointingHandCursor)
+                play_btn.setStyleSheet(btn_primary_green)
                 play_btn.clicked.connect(lambda checked, it=item: self.sniff_and_play_live_room(it))
                 btn_layout.addWidget(play_btn)
             elif item["category"] == "novel":
                 read_btn = QPushButton(tr("btn_read_novel"))
-                read_btn.setStyleSheet(f"background-color: #00897B; color: white; {btn_style_base}")
+                read_btn.setCursor(Qt.PointingHandCursor)
+                read_btn.setStyleSheet(btn_primary_green)
                 read_btn.clicked.connect(lambda checked, it=item: self.open_novel_reader(it))
                 btn_layout.addWidget(read_btn)
 
                 down_btn = QPushButton(tr("btn_download_novel"))
-                down_btn.setStyleSheet(f"background-color: #4CAF50; color: white; {btn_style_base}")
+                down_btn.setCursor(Qt.PointingHandCursor)
+                down_btn.setStyleSheet(btn_secondary_slate)
                 down_btn.clicked.connect(lambda checked, it=item: self.download_novel_item(it))
                 btn_layout.addWidget(down_btn)
             elif item["category"] == "pan_drive":
                 pan_btn = QPushButton(tr("btn_pan"))
-                pan_btn.setStyleSheet(f"background-color: #7B1FA2; color: white; {btn_style_base}")
+                pan_btn.setCursor(Qt.PointingHandCursor)
+                pan_btn.setStyleSheet(btn_indigo)
                 pan_btn.clicked.connect(lambda checked, it=item: self.open_pan_drive_item(it))
                 btn_layout.addWidget(pan_btn)
             elif item["category"] == "magnet":
                 mag_btn = QPushButton(tr("btn_magnet"))
-                mag_btn.setStyleSheet(f"background-color: #E65100; color: white; {btn_style_base}")
+                mag_btn.setCursor(Qt.PointingHandCursor)
+                mag_btn.setStyleSheet(btn_amber)
                 mag_btn.clicked.connect(lambda checked, it=item: self.open_magnet_item(it))
                 btn_layout.addWidget(mag_btn)
             else:
                 prev_btn = QPushButton(tr("btn_preview"))
-                prev_btn.setStyleSheet(f"background-color: #0288D1; color: white; {btn_style_base}")
+                prev_btn.setCursor(Qt.PointingHandCursor)
+                prev_btn.setStyleSheet(btn_primary_blue)
                 prev_btn.clicked.connect(lambda checked, it=item: self.preview_resource_item(it))
                 btn_layout.addWidget(prev_btn)
 
                 down_single_btn = QPushButton(tr("btn_download_single"))
-                down_single_btn.setStyleSheet(f"background-color: #4CAF50; color: white; {btn_style_base}")
+                down_single_btn.setCursor(Qt.PointingHandCursor)
+                down_single_btn.setStyleSheet(btn_secondary_slate)
                 down_single_btn.clicked.connect(lambda checked, it=item: self.download_single_item(it))
                 btn_layout.addWidget(down_single_btn)
 
             self.table.setCellWidget(row, 4, btn_container)
 
             # 5. 真实链接
-            self.table.setItem(row, 5, QTableWidgetItem(item["url"]))
+            url_item = QTableWidgetItem(item["url"])
+            url_item.setToolTip(item["url"])
+            self.table.setItem(row, 5, url_item)
 
         self.table.blockSignals(False)
         self.update_summary_stats()

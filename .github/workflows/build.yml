@@ -25,6 +25,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install pyinstaller PyQt5 PyQtWebEngine httpx beautifulsoup4 lxml yt-dlp requests
 
+      - name: Run unit tests
+        run: python -m unittest test_page_batch.py test_scan_delta.py test_download_ranges.py -v
+
       - name: Build with PyInstaller
         run: |
           pyinstaller --noconfirm --onefile --windowed `
@@ -44,6 +47,9 @@ jobs:
             --add-data="semantic_reasoner.py;." `
             --add-data="stream_vision_analyzer.py;." `
             --add-data="play_engine.py;." `
+            --add-data="page_batch.py;." `
+            --add-data="page_batch_ui.py;." `
+            --add-data="scan_delta.py;." `
             --add-data="assets;assets" `
             --hidden-import="lxml" `
             main_ui.py
@@ -64,10 +70,11 @@ jobs:
             OmniFinder (万象探索) 最新正式版，双击直接运行，无需配置 Python 环境。支持中/英/繁/日/韩多语言实时切换。
 
             本次重要更新：
+            - UI 视觉与排版全面重构：扁平卡片布局、精简按钮配色层级、单行省略号表格防重影与可折叠运行日志抽屉，同步优化离线采集弹窗与 macOS 图标渲染
+            - 新增本地 HTML 离线批量正文提取（SQLite 任务库断点续传）与检索变化对比（ScanHistory / clean_results）
             - 修复 macOS 原生中文输入法失效问题（升级原生 AppKit NSTextField 容器与 QNSApplication 初始化顺序）
             - 新增共享 HTTP 连接池、lxml 解析、主机熔断器与 TTL 缓存，显著提升并发检索与抓书吞吐
-            - 修复深潜模式默认短路屏蔽定向搜索/语义推理的问题，新增 GitHub 开源仓库检索
-            - 修复多线程断点续传重试偏移、本地代理大文件流式转发与广告分片误删、以及弹窗安全停播
+            - 强化多线程 206 Range 严格校验、本地代理流式转发及弹窗安全停播
 
             本软件仅供个人网络技术研究与多媒体检索学习使用。
           files: |

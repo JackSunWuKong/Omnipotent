@@ -166,7 +166,7 @@ class ResourceSearcher:
                 dead_items = []
                 for i in sorted(dead_indices):
                     d = dict(unique_results[i])
-                    d["label"] = d.get("label", "") + " [⚠️源站或已下线]"
+                    d["label"] = d.get("label", "") + " [❗源站或已下线]"
                     dead_items.append(d)
                 unique_results = live_items + dead_items
 
@@ -619,7 +619,7 @@ class ResourceSearcher:
                                     "category": "pan_drive",
                                     "ext": "pan",
                                     "size": 0,
-                                    "label": f"☁️ 《{title_clean[:45]}》 [{plat}] {f'(提取码: {pwd})' if pwd else '(免密直存)'}",
+                                    "label": f"📦 《{title_clean[:45]}》 [{plat}] {f'(提取码: {pwd})' if pwd else '(免密直存)'}",
                                     "source_engine": plat,
                                     "pwd": pwd,
                                     "referer": "",

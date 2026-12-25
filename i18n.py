@@ -42,7 +42,7 @@ TRANSLATIONS = {
         "cat_novel": "📚 电子小说 (全本/章节)",
         "cat_software": "💻 软件应用",
         "cat_document": "📄 办公文档",
-        "cat_pan_drive": "☁️ 网盘转存 (免限速原画)",
+        "cat_pan_drive": "📦 网盘转存 (免限速原画)",
         "cat_magnet": "🧲 磁力链接 (P2P高速)",
         "cat_audio": "🎵 音频资源",
         "cat_image": "🖼 图像海报",
@@ -54,7 +54,7 @@ TRANSLATIONS = {
         "btn_read_novel": "📖 在线阅读",
         "btn_download_novel": "⬇ 下载全本",
         "btn_download_single": "⬇ 下载",
-        "btn_pan": "☁️ 转存网盘",
+        "btn_pan": "📦 转存网盘",
         "btn_magnet": "🧲 磁力直通",
         
         # 小说专属阅读器
@@ -183,7 +183,7 @@ TRANSLATIONS = {
         "cat_novel": "📚 E-book / Novel (Full / Online)",
         "cat_software": "💻 Software Application",
         "cat_document": "📄 Office Document",
-        "cat_pan_drive": "☁️ Cloud Drive (Fast & Original)",
+        "cat_pan_drive": "📦 Cloud Drive (Fast & Original)",
         "cat_magnet": "🧲 Magnet Link (P2P High-Speed)",
         "cat_audio": "🎵 Audio Resource",
         "cat_image": "🖼 Image / Poster",
@@ -195,7 +195,7 @@ TRANSLATIONS = {
         "btn_read_novel": "📖 Read Online",
         "btn_download_novel": "⬇ Download Book",
         "btn_download_single": "⬇ Download",
-        "btn_pan": "☁️ Cloud Drive",
+        "btn_pan": "📦 Cloud Drive",
         "btn_magnet": "🧲 Magnet Direct",
         
         # Novel Dedicated Reader
@@ -324,7 +324,7 @@ TRANSLATIONS = {
         "cat_novel": "📚 電子小說 (全本/章節)",
         "cat_software": "💻 軟體應用",
         "cat_document": "📄 辦公文檔",
-        "cat_pan_drive": "☁️ 網盤轉存 (免限速原畫)",
+        "cat_pan_drive": "📦 網盤轉存 (免限速原畫)",
         "cat_magnet": "🧲 磁力連結 (P2P高速)",
         "cat_audio": "🎵 音訊資源",
         "cat_image": "🖼 圖像海報",
@@ -336,7 +336,7 @@ TRANSLATIONS = {
         "btn_read_novel": "📖 線上閱讀",
         "btn_download_novel": "⬇ 下載全本",
         "btn_download_single": "⬇ 下載",
-        "btn_pan": "☁️ 轉存網盤",
+        "btn_pan": "📦 轉存網盤",
         "btn_magnet": "🧲 磁力直通",
         
         # 小說專屬閱讀器
@@ -465,7 +465,7 @@ TRANSLATIONS = {
         "cat_novel": "📚 電子小説 (全巻/章)",
         "cat_software": "💻 アプリケーション",
         "cat_document": "📄 ドキュメント",
-        "cat_pan_drive": "☁️ クラウド共有 (原画保存)",
+        "cat_pan_drive": "📦 クラウド共有 (原画保存)",
         "cat_magnet": "🧲 マグネットリンク (P2P高速)",
         "cat_audio": "🎵 音楽 / 音声",
         "cat_image": "🖼 画像ポスター",
@@ -477,7 +477,7 @@ TRANSLATIONS = {
         "btn_read_novel": "📖 オンライン読書",
         "btn_download_novel": "⬇ 全巻ダウンロード",
         "btn_download_single": "⬇ ダウンロード",
-        "btn_pan": "☁️ クラウドへ保存",
+        "btn_pan": "📦 クラウドへ保存",
         "btn_magnet": "🧲 マグネット取得",
         
         # 専用小説リーダー
@@ -606,7 +606,7 @@ TRANSLATIONS = {
         "cat_novel": "📚 전자소설 (전권/챕터)",
         "cat_software": "💻 소프트웨어 응용 프로그램",
         "cat_document": "📄 문서 자료",
-        "cat_pan_drive": "☁️ 클라우드 드라이브 (고속 원본)",
+        "cat_pan_drive": "📦 클라우드 드라이브 (고속 원본)",
         "cat_magnet": "🧲 마그넷 링크 (P2P 고속)",
         "cat_audio": "🎵 오디오 리소스",
         "cat_image": "🖼 이미지 포스터",
@@ -618,7 +618,7 @@ TRANSLATIONS = {
         "btn_read_novel": "📖 온라인 읽기",
         "btn_download_novel": "⬇ 전권 다운로드",
         "btn_download_single": "⬇ 다운로드",
-        "btn_pan": "☁️ 클라우드 저장",
+        "btn_pan": "📦 클라우드 저장",
         "btn_magnet": "🧲 마그넷 바로가기",
         
         # 소설 전용 뷰어
@@ -715,6 +715,27 @@ TRANSLATIONS = {
 }
 
 CONFIG_FILE = os.path.join(os.path.expanduser("~"), ".universalkey_config.json")
+
+
+for _lang, _labels in {
+    'zh_CN': ('变化对比', '已建立基线，重跑同一任务即可比较', '新增', '元数据变化', '本轮未见（不代表已删除）', '未变', '重复', '唯一资源'),
+    'zh_TW': ('變化對比', '已建立基準，重跑相同任務即可比較', '新增', '中繼資料變化', '本輪未見（不代表已刪除）', '未變', '重複', '唯一資源'),
+    'en_US': ('Compare', 'Baseline saved. Repeat this task to compare.', 'New', 'Metadata changed', 'Not seen (not necessarily deleted)', 'Unchanged', 'Duplicates', 'Unique'),
+    'ja_JP': ('差分', '同じタスクを再実行すると比較できます', '追加', 'メタデータ変更', '今回未検出（削除とは限りません）', '変更なし', '重複', '一意の項目'),
+    'ko_KR': ('변경 비교', '같은 작업을 다시 실행하여 비교하세요', '신규', '메타데이터 변경', '이번에 미발견 (삭제 여부 불명)', '변경 없음', '중복', '고유 항목'),
+}.items():
+    TRANSLATIONS[_lang].update(zip(('delta_title', 'delta_base', 'delta_new', 'delta_changed',
+                                    'delta_missing', 'delta_same', 'delta_dup', 'delta_unique'), _labels))
+
+
+for _lang, _stats, _hint in (
+    ('zh_CN', '跳过无效记录 {} · 修正大小 {} · 缺标题 {}', '疑似相似标题（前1000条原始结果，最多50对）'),
+    ('zh_TW', '略過無效資料 {} · 修正大小 {} · 缺標題 {}', '相似標題提示（前1000筆原始結果，最多50對）'),
+    ('en_US', 'Skipped {} · Sizes corrected {} · Missing titles {}', 'Similar titles (first 1000 results, up to 50 pairs)'),
+    ('ja_JP', '無効 {} · サイズ補正 {} · 題名なし {}', '類似タイトル（先頭1000件、最大50組）'),
+    ('ko_KR', '제외 {} · 크기 수정 {} · 제목 없음 {}', '유사 제목 (첫 1000개, 최대 50쌍)'),
+):
+    TRANSLATIONS[_lang].update(quality_stats=_stats, similar_hint=_hint)
 
 
 class I18nManager:

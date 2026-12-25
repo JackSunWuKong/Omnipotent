@@ -244,19 +244,28 @@ class Downloader:
                 curr_start = start + existing_size
                 t_headers = headers.copy()
                 t_headers["Range"] = f"bytes={curr_start}-{end}"
+                t_headers['Accept-Encoding'] = 'identity'
 
                 try:
                     with self._session.get(url, headers=t_headers, stream=True, timeout=25) as r:
                         # 严格要求 206 Partial Content，防止忽略 Range 的源返回 200 全量文件造成 8 倍拼接损坏
                         if r.status_code != 206:
                             return False
-
+                        expected_range = f'bytes {curr_start}-{end}/{total_size}'
+                        if r.headers.get('Content-Range', '').strip().lower() != expected_range:
+                            return False
+                        if r.headers.get('Content-Encoding', 'identity').lower() != 'identity':
+                            return False
+                        remaining = end - curr_start + 1
                         mode = "ab" if existing_size > 0 else "wb"
                         with open(part_file, mode) as pf:
                             for chunk in r.iter_content(chunk_size=65536):
                                 if not chunk:
                                     continue
+                                if len(chunk) > remaining:
+                                    return False
                                 pf.write(chunk)
+                                remaining -= len(chunk)
                                 with progress_lock:
                                     downloaded_bytes_per_thread[thread_id] += len(chunk)
                                     now = time.time()
@@ -270,7 +279,8 @@ class Downloader:
                                         eta = (total_size - cur_tot) / speed if speed > 0 else 0
                                         if progress_cb:
                                             progress_cb(pct, speed, eta)
-                    return True
+                    if remaining == 0:
+                        return True
                 except Exception:
                     if retry == 2:
                         return False

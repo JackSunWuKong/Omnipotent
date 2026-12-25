@@ -35,6 +35,9 @@ pyinstaller --noconfirm --onedir --windowed ^
     --add-data="semantic_reasoner.py;." ^
     --add-data="stream_vision_analyzer.py;." ^
     --add-data="play_engine.py;." ^
+    --add-data="page_batch.py;." ^
+    --add-data="page_batch_ui.py;." ^
+    --add-data="scan_delta.py;." ^
     --add-data="assets;assets" ^
     --hidden-import="lxml" ^
     main_ui.py

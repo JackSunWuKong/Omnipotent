@@ -1,6 +1,6 @@
 import os
 from downloader import Downloader
-from main_ui import open_file_with_system_player
+from main_ui import open_media_with_system
 
 save_dir = os.path.join(os.path.expanduser("~"), "Downloads", "UniversalScraper")
 dl = Downloader(save_dir)
@@ -11,4 +11,4 @@ ok, target_path = dl.download_m3u8(sample_m3u8, referer="", suggested_name="测�
 print("Download result:", ok, target_path)
 if ok:
     print(f"✓ 文件真实生成: {target_path} (大小: {os.path.getsize(target_path)} 字节)")
-    open_file_with_system_player(target_path)
+    open_media_with_system(target_path)

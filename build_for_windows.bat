@@ -14,7 +14,7 @@ if %errorlevel% neq 0 (
 )
 
 echo [第 1 步 / 共 3 步] 正在配置必要运行环境与依赖组件...
-pip install -i https://mirrors.aliyun.com/pypi/simple/ --trusted-host mirrors.aliyun.com pyinstaller PyQt5 PyQtWebEngine httpx beautifulsoup4 yt-dlp playwright requests
+pip install -i https://mirrors.aliyun.com/pypi/simple/ --trusted-host mirrors.aliyun.com pyinstaller PyQt5 PyQtWebEngine httpx beautifulsoup4 lxml yt-dlp playwright requests
 
 echo.
 echo [第 2 步 / 共 3 步] 正在使用 PyInstaller 封装独立 Windows 应用程序...
@@ -28,7 +28,15 @@ pyinstaller --noconfirm --onedir --windowed ^
     --add-data="resource_searcher.py;." ^
     --add-data="player_server.py;." ^
     --add-data="i18n.py;." ^
+    --add-data="http_client.py;." ^
+    --add-data="monkey_runtime.py;." ^
+    --add-data="bright_unlocker.py;." ^
+    --add-data="autonomous_agent.py;." ^
+    --add-data="semantic_reasoner.py;." ^
+    --add-data="stream_vision_analyzer.py;." ^
+    --add-data="play_engine.py;." ^
     --add-data="assets;assets" ^
+    --hidden-import="lxml" ^
     main_ui.py
 
 echo.

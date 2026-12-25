@@ -20,6 +20,11 @@ def play_media_direct(media_url: str, title: str = "正在播放", log_cb=print)
 
     # 1. 优先使用专业的 ffplay 引擎（支持100%所有编码格式与 m3u8 切片流，支持硬件加速、按空格暂停、方向键快进）
     ffplay_bin = shutil.which("ffplay")
+    if not ffplay_bin:
+        for cand in ("/opt/homebrew/bin/ffplay", "/usr/local/bin/ffplay"):
+            if os.path.isfile(cand) and os.access(cand, os.X_OK):
+                ffplay_bin = cand
+                break
     if ffplay_bin:
         cmd = [
             ffplay_bin,

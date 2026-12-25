@@ -23,7 +23,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pyinstaller PyQt5 PyQtWebEngine httpx beautifulsoup4 yt-dlp requests
+          pip install pyinstaller PyQt5 PyQtWebEngine httpx beautifulsoup4 lxml yt-dlp requests
 
       - name: Build with PyInstaller
         run: |
@@ -37,7 +37,15 @@ jobs:
             --add-data="resource_searcher.py;." `
             --add-data="player_server.py;." `
             --add-data="i18n.py;." `
+            --add-data="http_client.py;." `
+            --add-data="monkey_runtime.py;." `
+            --add-data="bright_unlocker.py;." `
+            --add-data="autonomous_agent.py;." `
+            --add-data="semantic_reasoner.py;." `
+            --add-data="stream_vision_analyzer.py;." `
+            --add-data="play_engine.py;." `
             --add-data="assets;assets" `
+            --hidden-import="lxml" `
             main_ui.py
 
       - name: Upload Windows Executable
@@ -52,7 +60,16 @@ jobs:
         with:
           tag_name: latest
           name: "OmniFinder (万象探索) 最新正式版"
-          body: "OmniFinder (万象探索) Windows 独立绿色运行程序，双击直接运行，无需配置 Python 环境。支持中/英/繁/日/韩多语言实时切换。本软件仅供个人网络技术研究与多媒体检索学习使用。"
+          body: |
+            OmniFinder (万象探索) 最新正式版，双击直接运行，无需配置 Python 环境。支持中/英/繁/日/韩多语言实时切换。
+
+            本次重要更新：
+            - 修复 macOS 原生中文输入法失效问题（升级原生 AppKit NSTextField 容器与 QNSApplication 初始化顺序）
+            - 新增共享 HTTP 连接池、lxml 解析、主机熔断器与 TTL 缓存，显著提升并发检索与抓书吞吐
+            - 修复深潜模式默认短路屏蔽定向搜索/语义推理的问题，新增 GitHub 开源仓库检索
+            - 修复多线程断点续传重试偏移、本地代理大文件流式转发与广告分片误删、以及弹窗安全停播
+
+            本软件仅供个人网络技术研究与多媒体检索学习使用。
           files: |
             dist/OmniFinder.exe
         env:

@@ -243,11 +243,15 @@ class MonkeyScriptRuntime:
                 observer.observe(document.documentElement || document.body, { childList: true, subtree: true });
             } catch(e) {}
 
-            // 7. 【篡改猴特权环境模拟】：为网页注入安全的跨域与全局存储支持
-            window.GM_setValue = (k, v) => localStorage.setItem('__MONKEY_' + k, JSON.stringify(v));
+            // 7. 【篡改猴特权环境模拟】：为网页注入安全的跨域与全局存储支持（兼容沙箱/无权限源）
+            window.GM_setValue = (k, v) => {
+                try { localStorage.setItem('__MONKEY_' + k, JSON.stringify(v)); } catch(e) {}
+            };
             window.GM_getValue = (k, d) => {
-                const val = localStorage.getItem('__MONKEY_' + k);
-                return val ? JSON.parse(val) : d;
+                try {
+                    const val = localStorage.getItem('__MONKEY_' + k);
+                    return val ? JSON.parse(val) : d;
+                } catch(e) { return d; }
             };
 
             // 8. 抹除自动化检测指纹

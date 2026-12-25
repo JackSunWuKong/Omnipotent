@@ -8,7 +8,7 @@ def main():
 
     # 1. 检查并安装依赖
     print('[1/2] 正在检查并安装所需组件...')
-    pkgs = ['pyinstaller', 'PyQt5', 'PyQtWebEngine', 'httpx', 'beautifulsoup4', 'yt-dlp', 'requests']
+    pkgs = ['pyinstaller', 'PyQt5', 'PyQtWebEngine', 'httpx', 'beautifulsoup4', 'lxml', 'yt-dlp', 'requests']
     try:
         subprocess.check_call([sys.executable, '-m', 'pip', 'install', '-i', 'https://mirrors.aliyun.com/pypi/simple/', '--trusted-host', 'mirrors.aliyun.com'] + pkgs)
     except Exception as e:
@@ -31,7 +31,15 @@ def main():
         '--add-data=resource_searcher.py;.',
         '--add-data=player_server.py;.',
         '--add-data=i18n.py;.',
+        '--add-data=http_client.py;.',
+        '--add-data=monkey_runtime.py;.',
+        '--add-data=bright_unlocker.py;.',
+        '--add-data=autonomous_agent.py;.',
+        '--add-data=semantic_reasoner.py;.',
+        '--add-data=stream_vision_analyzer.py;.',
+        '--add-data=play_engine.py;.',
         '--add-data=assets;assets',
+        '--hidden-import=lxml',
         'main_ui.py'
     ]
     ret = subprocess.call(cmd)

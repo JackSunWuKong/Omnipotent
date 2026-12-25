@@ -83,19 +83,36 @@
 
 ```plaintext
 universal_scraper/
-├── main_ui.py                 # 主窗口 UI、表格渲染、交互事件调度
-├── resource_searcher.py       # 核心资源搜索引擎（深潜模式/逆向溯源/网盘暗搜/DHT磁力）
-├── sniffer_engine.py          # 网络层与 DOM 深度嗅探探针
+├── main_ui.py                 # 主窗口 UI、原生 macOS 中文输入法容器、播放器与阅读器调度
+├── http_client.py             # 共享 HTTP 连接池、lxml 解析、主机熔断器与 TTL 缓存
+├── resource_searcher.py       # 核心资源搜索引擎（影视/小说/文档/软件/GitHub/网盘/DHT）
+├── sniffer_engine.py          # 网络层、CMS 变量与 Playwright CDP 深度嗅探引擎
 ├── sniffer_magic.py           # 二进制文件指纹（Magic Number）识别库
-├── downloader.py              # 流媒体多线程下载与 FFmpeg 合成引擎
-├── player_server.py           # 本地流媒体代理服务（支持跨域与防盗链穿透）
+├── autonomous_agent.py        # 启发式网页按钮打分与诱骗下载器一票否决过滤器
+├── bright_unlocker.py         # 客户端指纹伪装、WAF 检测与 Playwright 资源拦截加速
+├── monkey_runtime.py          # 原型链 Hook（fetch/XHR/MediaSource/去沙箱）运行时
+├── semantic_reasoner.py       # 自然语言剧情/台词逆向实体推导
+├── stream_vision_analyzer.py  # M3U8 真实分辨率检测与片头断点分析
+├── downloader.py              # 多线程 206 断点续传、yt-dlp/FFmpeg 流合并与全本抓书引擎
+├── player_server.py           # 本地流媒体代理服务（连接池复用、流式转发与广告过滤）
+├── play_engine.py             # ffplay / 系统播放器独立解码调度
 ├── i18n.py                    # 国际化管理总线（支持中/英/繁/日/韩）
 ├── build_exe.py               # Windows 本地 PyInstaller 单文件打包脚本
 ├── build_for_windows.bat      # Windows 一键全自动依赖安装与打包脚本
 ├── .github/workflows/
-│   └── build.yml              # GitHub Actions 自动化云端交叉编译流水线
-└── README.md                  # 项目中英文技术说明与合规文档
+│   └── build.yml              # GitHub Actions 自动化云端交叉编译与发布流水线
+└── README.md                  # 项目中英文技术说明与更新日志
 ```
+
+---
+
+## 🆕 更新说明（Bug 修复与爬虫性能升级）
+
+- **macOS 原生中文输入法彻底修复**：修正 `QApplication` 之前抢先初始化 `NSApplication` 破坏 `QNSApplication` 的缺陷，并在 macOS 下通过 `QWindow.fromWinId` 嵌入真正原生的 `AppKit.NSTextField`（支持搜狗/系统拼音候选框上屏与 `Cmd+A/C/V/X/Z` 快捷键），同时覆盖主搜索框与小说目录检索框。
+- **爬虫内核性能与连接复用升级**：新增 [http_client.py](http_client.py) 统一复用 `httpx.Client` 连接池、切换 `lxml` 解析器、引入主机级熔断器（`HostCircuitBreaker`）与 120s 检索 `TTLCache`；Playwright 嗅探引入自适应早停、资源拦截加速与 `try...finally` 进程回收。
+- **搜索调度与准确率修复**：修复 `deep_dive` 默认勾选短路屏蔽定向分类、语义推理与评分测活的问题；新增 GitHub 开源仓库检索；修复 `/play/?` 参数污染、软件详情页正则误探测、`autonomous_agent` 诱骗 `.exe` 漏放、以及小说正文英文词末 `'r'` 误截断等 Bug。
+- **下载与流媒体代理修复**：修复多线程分块重试偏移错位与忽略 `Range` 返回 `200` 导致的 8 倍文件损坏；代理改为非 m3u8 媒体流式 `64KB` 分块转发、使用重定向后最终 URL 重写 `#EXT-X-KEY` / `#EXT-X-MAP` / `#EXT-X-MEDIA`，并修复 `ad_` 误删正片分片的问题。
+- **播放器与弹窗稳定性**：播放/预览弹窗支持异步启动代理、`stream_vision_analyzer` 实测片头跳过、`Esc`/关闭完全停播与定时器清理。
 
 ---
 
@@ -110,8 +127,10 @@ universal_scraper/
 git clone https://github.com/JackSunWuKong/Omnipotent.git
 cd Omnipotent
 
-# 2. 安装必要运行依赖
-pip install PyQt5 PyQtWebEngine httpx beautifulsoup4 yt-dlp requests
+# 2. 安装必要运行依赖（macOS 如需原生中文输入法支持，请同时确保安装 pyobjc-framework-Cocoa）
+pip install PyQt5 PyQtWebEngine httpx beautifulsoup4 lxml yt-dlp requests playwright
+# macOS 可选增强：
+pip install pyobjc-framework-Cocoa
 
 # 3. 启动应用程序
 python3 main_ui.py
@@ -189,6 +208,14 @@ Standard search engines (such as Google, Bing, or Baidu) are merely **hyperlink 
 
 ---
 
+## 🆕 Recent Updates (Bug Fixes & Crawler Upgrades)
+
+- **macOS Native Chinese IME Fix**: Fixed premature `NSApplication.sharedApplication()` initialization before `QApplication` and embedded native `AppKit.NSTextField` via `QWindow.fromWinId` on macOS (supporting Sogou / built-in Pinyin candidate windows and `Cmd+A/C/V/X/Z`), resolving the inability to type Chinese on modern macOS + Qt 5.15.
+- **Crawler Performance & Connection Pooling**: Added `http_client.py` with a shared `httpx.Client` pool, `lxml` parsing, host circuit breaker, and TTL search cache; added GitHub open-source repository search, adaptive Playwright waiting, and guaranteed browser cleanup.
+- **Reliability Fixes**: Fixed `deep_dive` short-circuiting category hints and semantic reasoning, fixed multi-threaded `Range` retry offset corruption and non-`206` fallback, switched `player_server.py` to streaming range forwarding and safe HLS ad filtering, and fixed background audio/timer leaks on dialog close/`Esc`.
+
+---
+
 ## 🚀 Quick Start
 
 ### Method 1: Portable Binary (Recommended)
@@ -200,8 +227,8 @@ Download the standalone **`OmniFinder.exe`** directly from [GitHub Releases](htt
 git clone https://github.com/JackSunWuKong/Omnipotent.git
 cd Omnipotent
 
-# Install dependencies
-pip install PyQt5 PyQtWebEngine httpx beautifulsoup4 yt-dlp requests
+# Install dependencies (add pyobjc-framework-Cocoa on macOS for native IME input)
+pip install PyQt5 PyQtWebEngine httpx beautifulsoup4 lxml yt-dlp requests playwright
 
 # Launch the application
 python3 main_ui.py

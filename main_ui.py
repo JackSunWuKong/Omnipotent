@@ -27,7 +27,7 @@ try:
 except Exception:
     pass
 
-from PyQt5.QtCore import Qt, pyqtSignal, QObject, QUrl, QVariant, QByteArray, QTimer
+from PyQt5.QtCore import Qt, pyqtSignal, QObject, QUrl, QVariant, QByteArray, QTimer, QCoreApplication
 
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
@@ -40,7 +40,7 @@ from PyQt5.QtWidgets import (
 
 from PyQt5.QtWebEngineWidgets import QWebEngineView
 
-from PyQt5.QtGui import QInputMethodEvent, QPixmap, QIcon, QFont, QDesktopServices
+from PyQt5.QtGui import QInputMethodEvent, QPixmap, QIcon, QFont, QDesktopServices, QWindow
 
 from PyQt5.QtMultimedia import QMediaPlayer, QMediaContent
 from PyQt5.QtMultimediaWidgets import QVideoWidget
@@ -51,6 +51,8 @@ from resource_searcher import ResourceSearcher
 from player_server import get_proxy_stream_url
 from stream_vision_analyzer import stream_vision_analyzer
 from monkey_runtime import monkey_runtime
+from play_engine import play_media_direct
+from http_client import fetch_with_retry
 from i18n import tr, get_i18n
 
 
@@ -84,25 +86,127 @@ def open_media_with_system(media_source: str):
         return False
 
 
-class ChineseFriendlyLineEdit(QPlainTextEdit):
+class ChineseFriendlyLineEdit(QWidget):
     """
-    原生中文输入法深度适配输入框：
-    利用 QPlainTextEdit 挂载的原生 Cocoa 文本总线（NSTextView），
-    彻底解决 macOS / Windows Qt5 中 QLineEdit 无法调出中文输入法、
-    无法显示拼音候选词框或输入法被强制锁定为英文的系统级缺陷。
+    真正原生输入法适配单行输入框：
+    - macOS 下通过 QWindow.fromWinId + createWindowContainer 嵌入真正的 AppKit NSTextField，
+      直连系统 NSTextView / IMK（彻底解决 Qt 5.15 QNSView 在新版 macOS 上中文输入法失效/不上屏问题），
+      支持 Cmd+C/V/X/A/Z 快捷键及搜狗/原生拼音选词后回车安全提交。
+    - Windows/Linux 或缺少 PyObjC 时自动回退为标准 QLineEdit。
     """
     returnPressed = pyqtSignal()
+    textChanged = pyqtSignal(str)
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.setFixedHeight(34)
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.setLineWrapMode(QPlainTextEdit.NoWrap)
-        self.setAttribute(Qt.WA_InputMethodEnabled, True)
-        self.setFocusPolicy(Qt.StrongFocus)
-        self.setStyleSheet("""
-            QPlainTextEdit {
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        self._native_tf = None
+        self._delegate = None
+        self._container = None
+        self._line_edit = None
+
+        if sys.platform == "darwin":
+            try:
+                import objc
+                from AppKit import (
+                    NSTextField, NSMakeRect, NSColor, NSFont,
+                    NSTextFieldSquareBezel, NSApplication, NSEventModifierFlagCommand,
+                    NSEventModifierFlagShift
+                )
+                from Foundation import NSObject
+
+                owner = self
+
+                if "_OmniNativeTextField" not in globals():
+                    class _OmniNativeTextField(NSTextField):
+                        def performKeyEquivalent_(self, event):
+                            flags = event.modifierFlags()
+                            if flags & NSEventModifierFlagCommand:
+                                chars = (event.charactersIgnoringModifiers() or "").lower()
+                                action_map = {
+                                    "a": "selectAll:",
+                                    "c": "copy:",
+                                    "v": "paste:",
+                                    "x": "cut:",
+                                }
+                                if chars == "z":
+                                    action = "redo:" if (flags & NSEventModifierFlagShift) else "undo:"
+                                    if NSApplication.sharedApplication().sendAction_to_from_(action, None, self):
+                                        return True
+                                elif chars in action_map:
+                                    if NSApplication.sharedApplication().sendAction_to_from_(action_map[chars], None, self):
+                                        return True
+                            return objc.super(_OmniNativeTextField, self).performKeyEquivalent_(event)
+
+                    globals()["_OmniNativeTextField"] = _OmniNativeTextField
+
+                if "_OmniTextFieldDelegate" not in globals():
+                    class _OmniTextFieldDelegate(NSObject):
+                        def initWithOwner_(self, py_owner):
+                            self = objc.super(_OmniTextFieldDelegate, self).init()
+                            if self is not None:
+                                self._owner = py_owner
+                            return self
+
+                        def controlTextDidChange_(self, notification):
+                            if hasattr(self, "_owner") and self._owner is not None:
+                                self._owner.textChanged.emit(self._owner.text())
+
+                        def control_textView_doCommandBySelector_(self, control, text_view, selector):
+                            sel = str(selector)
+                            if sel == "insertNewline:":
+                                if hasattr(self, "_owner") and self._owner is not None:
+                                    self._owner.returnPressed.emit()
+                                return True
+                            if sel == "insertTab:":
+                                if hasattr(self, "_owner") and self._owner is not None:
+                                    self._owner.focusNextChild()
+                                return True
+                            return False
+
+                    globals()["_OmniTextFieldDelegate"] = _OmniTextFieldDelegate
+
+                tf_cls = globals()["_OmniNativeTextField"]
+                del_cls = globals()["_OmniTextFieldDelegate"]
+
+                tf = tf_cls.alloc().initWithFrame_(NSMakeRect(0, 0, 400, 34))
+                tf.setBezeled_(True)
+                tf.setBezelStyle_(NSTextFieldSquareBezel)
+                tf.setEditable_(True)
+                tf.setSelectable_(True)
+                tf.setDrawsBackground_(True)
+                tf.setBackgroundColor_(NSColor.whiteColor())
+                tf.setTextColor_(NSColor.colorWithRed_green_blue_alpha_(0.14, 0.16, 0.18, 1.0))
+                tf.setFont_(NSFont.systemFontOfSize_(13.0))
+                if tf.cell() is not None:
+                    tf.cell().setUsesSingleLineMode_(True)
+                    tf.cell().setScrollable_(True)
+                    tf.cell().setWraps_(False)
+
+                delegate = del_cls.alloc().initWithOwner_(owner)
+                tf.setDelegate_(delegate)
+
+                win = QWindow.fromWinId(objc.pyobjc_id(tf))
+                container = QWidget.createWindowContainer(win, self)
+                container.setFocusPolicy(Qt.StrongFocus)
+                layout.addWidget(container)
+
+                self._native_tf = tf
+                self._delegate = delegate
+                self._container = container
+                return
+            except Exception:
+                pass
+
+        le = QLineEdit(self)
+        le.setAttribute(Qt.WA_InputMethodEnabled, True)
+        le.setFocusPolicy(Qt.StrongFocus)
+        le.setStyleSheet("""
+            QLineEdit {
                 background-color: #ffffff;
                 color: #24292e;
                 border: 1px solid #d1d5db;
@@ -110,36 +214,47 @@ class ChineseFriendlyLineEdit(QPlainTextEdit):
                 padding: 4px 8px;
                 font-size: 13px;
             }
-            QPlainTextEdit:focus {
+            QLineEdit:focus {
                 border: 1.5px solid #2196F3;
             }
         """)
+        le.returnPressed.connect(self.returnPressed.emit)
+        le.textChanged.connect(self.textChanged.emit)
+        layout.addWidget(le)
+        self._line_edit = le
 
-    def keyPressEvent(self, e):
-        if e.key() in (Qt.Key_Return, Qt.Key_Enter):
-            self.returnPressed.emit()
-            e.accept()
-            return
-        elif e.key() == Qt.Key_Tab:
-            self.focusNextChild()
-            e.accept()
-            return
-        super().keyPressEvent(e)
+    def setPlaceholderText(self, text: str):
+        if self._native_tf is not None:
+            self._native_tf.setPlaceholderString_(str(text) if text else "")
+        elif self._line_edit is not None:
+            self._line_edit.setPlaceholderText(str(text) if text else "")
 
-    def mousePressEvent(self, e):
-        super().mousePressEvent(e)
-        self.setFocus(Qt.MouseFocusReason)
+    def setEnabled(self, enabled: bool):
+        super().setEnabled(enabled)
+        if self._native_tf is not None:
+            self._native_tf.setEnabled_(bool(enabled))
+        elif self._line_edit is not None:
+            self._line_edit.setEnabled(bool(enabled))
 
-    def insertFromMimeData(self, source):
-        # 过滤粘贴文本中的换行，保持单行
-        raw = source.text().replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
-        self.insertPlainText(raw)
+    def setFocus(self, reason=Qt.OtherFocusReason):
+        if self._native_tf is not None and self._native_tf.window() is not None:
+            self._native_tf.window().makeFirstResponder_(self._native_tf)
+        elif self._line_edit is not None:
+            self._line_edit.setFocus(reason)
+        else:
+            super().setFocus(reason)
 
     def text(self) -> str:
-        return self.toPlainText().replace("\r\n", "").replace("\n", "").replace("\r", "").strip()
+        if self._native_tf is not None:
+            return str(self._native_tf.stringValue() or "").replace("\r\n", "").replace("\n", "").replace("\r", "").strip()
+        return self._line_edit.text().strip()
 
     def setText(self, text: str):
-        self.setPlainText(str(text) if text else "")
+        val = str(text) if text else ""
+        if self._native_tf is not None:
+            self._native_tf.setStringValue_(val)
+        elif self._line_edit is not None:
+            self._line_edit.setText(val)
 
 
 class ClickableSlider(QSlider):
@@ -197,15 +312,21 @@ class ClickableSlider(QSlider):
 class EmbeddedPlayerDialog(QDialog):
     """
     原生硬件加速视频播放弹窗（真正集成在软件内部的极速秒播窗口）
-    底层由 macOS AVFoundation / Windows Media Foundation 原生硬件硬解引擎驱动，
-    彻底淘汰 QWebEngineView (避开其无法硬解 H.264/AAC 专利视频的致命缺陷)，
-    实现任何在线 m3u8 / mp4 的毫秒级极速起播！
+    异步启动本地流媒体代理 + M3U8 真实画质/片头分析 + Esc/关闭安全停播。
     """
+    proxy_ready_signal = pyqtSignal(str)
+    vision_ready_signal = pyqtSignal(int, str, int)  # intro_sec, real_res, quality_score
+
     def __init__(self, video_url: str, title: str = "正在播放", referer: str = "", parent=None):
         super().__init__(parent)
+        self.setAttribute(Qt.WA_DeleteOnClose, True)
         self.video_url = video_url
         self.referer = referer
         self.title_text = title
+        self.play_url = video_url
+        self._closed = False
+        self._smart_intro_sec = 90
+        self._vision_summary = ""
         self.setWindowTitle(tr("player_title", title=title))
         self.resize(1020, 640)
         self.setStyleSheet("background-color: #0d1117; color: #ffffff;")
@@ -232,6 +353,7 @@ class EmbeddedPlayerDialog(QDialog):
         top_layout.addStretch()
 
         self.btn_skip_intro = QPushButton("⚡ 秒跳片头")
+        self.btn_skip_intro.setFocusPolicy(Qt.NoFocus)
         self.btn_skip_intro.setToolTip("AI 智能分析切片断点，秒级跳过片头曲与广告")
         self.btn_skip_intro.setStyleSheet("""
             QPushButton {
@@ -248,6 +370,7 @@ class EmbeddedPlayerDialog(QDialog):
         top_layout.addWidget(self.btn_skip_intro)
 
         self.btn_sys = QPushButton(tr("player_btn_sys"))
+        self.btn_sys.setFocusPolicy(Qt.NoFocus)
         self.btn_sys.setStyleSheet("""
             QPushButton {
                 background-color: #238636;
@@ -263,6 +386,7 @@ class EmbeddedPlayerDialog(QDialog):
         top_layout.addWidget(self.btn_sys)
 
         self.btn_copy = QPushButton(tr("player_btn_copy"))
+        self.btn_copy.setFocusPolicy(Qt.NoFocus)
         self.btn_copy.setStyleSheet("""
             QPushButton {
                 background-color: #21262d;
@@ -293,6 +417,7 @@ class EmbeddedPlayerDialog(QDialog):
 
         # 播放/暂停按钮
         self.btn_play = QPushButton("⏸")
+        self.btn_play.setFocusPolicy(Qt.NoFocus)
         self.btn_play.setFixedSize(36, 30)
         self.btn_play.setStyleSheet("font-size: 15px; font-weight: bold; background-color: #00C853; color: white; border-radius: 4px;")
         self.btn_play.clicked.connect(self.toggle_play)
@@ -336,6 +461,7 @@ class EmbeddedPlayerDialog(QDialog):
 
         # 全屏切换按钮
         self.btn_fullscreen = QPushButton(tr("player_fullscreen"))
+        self.btn_fullscreen.setFocusPolicy(Qt.NoFocus)
         self.btn_fullscreen.setStyleSheet("background-color: #21262d; color: #c9d1d9; padding: 4px 8px; border: 1px solid #30363d; border-radius: 4px;")
         self.btn_fullscreen.clicked.connect(self.toggle_fullscreen)
         ctrl_layout.addWidget(self.btn_fullscreen)
@@ -353,15 +479,52 @@ class EmbeddedPlayerDialog(QDialog):
         self.player.mediaStatusChanged.connect(self.on_media_status_changed)
         self.player.error.connect(self.on_media_error)
 
-        # 启动播放（通过本地回环代理自动注入防盗链 Referer 并重写 TS 切片，0 错误秒播）
+        self.proxy_ready_signal.connect(self._on_proxy_ready)
+        self.vision_ready_signal.connect(self._on_vision_ready)
+
         if os.path.exists(video_url):
             self.play_url = video_url
-            media_content = QMediaContent(QUrl.fromLocalFile(video_url))
+            self.player.setMedia(QMediaContent(QUrl.fromLocalFile(video_url)))
+            self.player.play()
         else:
-            self.play_url = get_proxy_stream_url(video_url, referer=referer)
-            media_content = QMediaContent(QUrl(self.play_url))
-        self.player.setMedia(media_content)
+            threading.Thread(target=self._prepare_stream_async, daemon=True).start()
+
+    def _prepare_stream_async(self):
+        """后台异步解析流媒体代理与 M3U8 画质/片头特征，避免阻塞 UI 线程"""
+        try:
+            resolved_url = get_proxy_stream_url(self.video_url, referer=self.referer)
+        except Exception:
+            resolved_url = self.video_url
+        if not self._closed:
+            self.proxy_ready_signal.emit(resolved_url)
+
+        # 同步用 stream_vision_analyzer 探测真实分辨率与片头时长
+        if ".m3u8" in self.video_url.lower():
+            try:
+                r = fetch_with_retry(self.video_url, headers={"Referer": self.referer or self.video_url}, timeout=4.0, retries=0)
+                if r and r.status_code == 200 and "#EXTM3U" in r.text[:200]:
+                    report = stream_vision_analyzer.analyze_m3u8_manifest(r.text, self.title_text)
+                    if not self._closed:
+                        self.vision_ready_signal.emit(report.intro_offset_sec, report.real_resolution, report.real_quality_score)
+            except Exception:
+                pass
+
+    def _on_proxy_ready(self, resolved_url: str):
+        if self._closed:
+            return
+        self.play_url = resolved_url
+        self.player.setMedia(QMediaContent(QUrl(resolved_url)))
         self.player.play()
+
+    def _on_vision_ready(self, intro_sec: int, real_res: str, quality_score: int):
+        if self._closed:
+            return
+        if intro_sec > 0:
+            self._smart_intro_sec = intro_sec
+        self._vision_summary = f" | 实测画质: {real_res} ({quality_score}分) | 预估片头: {self._smart_intro_sec}s"
+        self.btn_skip_intro.setToolTip(f"AI 检测到约 {self._smart_intro_sec}s 片头断点，点击直达正片")
+        if tr("player_status_playing") in self.status_lbl.text():
+            self.status_lbl.setText(tr("player_status_playing") + self._vision_summary)
 
     def keyPressEvent(self, event):
         """
@@ -424,7 +587,8 @@ class EmbeddedPlayerDialog(QDialog):
         super().keyPressEvent(event)
 
     def play_with_system_direct(self):
-        open_media_with_system(self.play_url)
+        if not play_media_direct(self.play_url, title=self.title_text):
+            open_media_with_system(self.play_url)
 
     def toggle_play(self):
         if self.player.state() == QMediaPlayer.PlayingState:
@@ -475,7 +639,7 @@ class EmbeddedPlayerDialog(QDialog):
 
     def on_media_status_changed(self, status):
         if status in [QMediaPlayer.BufferedMedia, QMediaPlayer.BufferingMedia]:
-            self.status_lbl.setText(tr("player_status_playing"))
+            self.status_lbl.setText(tr("player_status_playing") + self._vision_summary)
             self.status_lbl.setStyleSheet("color: #00C853; font-size: 12px; margin-left: 12px;")
         elif status == QMediaPlayer.LoadingMedia:
             self.status_lbl.setText(tr("player_status_loading"))
@@ -485,7 +649,6 @@ class EmbeddedPlayerDialog(QDialog):
 
     def on_media_error(self, error):
         err_msg = self.player.errorString() or "Failed to load media"
-        # 智能容灾重试：如果经由本地代理加载失败且尚未尝试过直链，自动无缝回退直连源站
         if hasattr(self, "play_url") and "127.0.0.1" in self.play_url and not getattr(self, "_tried_direct_fallback", False):
             self._tried_direct_fallback = True
             self.status_lbl.setText("⚡ 正在切换直连极速通道重试...")
@@ -495,7 +658,10 @@ class EmbeddedPlayerDialog(QDialog):
             self.player.play()
             return
 
-        self.status_lbl.setText(f"⚠ 原生解码提示: {err_msg} (可点击右上角调用系统播放器播放)")
+        if sys.platform == "darwin" and self.video_url.lower().split("?")[0].endswith((".flv", ".f4v", ".mkv", ".webm", ".avi")):
+            self.status_lbl.setText("⚠ macOS 原生内核不支持该封装格式，点击右上角【外部播放器/ffplay】可直接播放")
+        else:
+            self.status_lbl.setText(f"⚠ 原生解码提示: {err_msg} (可点击右上角调用外部播放器播放)")
         self.status_lbl.setStyleSheet("color: #f85149; font-size: 12px; margin-left: 12px;")
 
     def toggle_fullscreen(self):
@@ -507,11 +673,12 @@ class EmbeddedPlayerDialog(QDialog):
             self.btn_fullscreen.setText(tr("player_exit_fullscreen"))
 
     def skip_intro_smart(self):
-        """AI 智能秒跳片头曲与片前广告"""
+        """AI 智能秒跳片头曲与片前广告（基于 stream_vision_analyzer 实测切片断点）"""
         current_pos = self.player.position()
-        target_pos = max(current_pos + 90000, 95000)  # 智能跨越至片头后 95 秒正片
+        intro_ms = max(30000, self._smart_intro_sec * 1000)
+        target_pos = max(current_pos + intro_ms, intro_ms)
         self.set_position(target_pos)
-        self.status_lbl.setText("⚡ 已由 AI 智能跨越片头，直达正片！")
+        self.status_lbl.setText(f"⚡ 已跳过约 {self._smart_intro_sec}s 片头，直达正片！")
         self.status_lbl.setStyleSheet("color: #00C853; font-size: 12px; margin-left: 12px;")
 
     def copy_url(self):
@@ -520,8 +687,20 @@ class EmbeddedPlayerDialog(QDialog):
             clipboard.setText(self.video_url)
             QMessageBox.information(self, tr("msg_tip"), tr("stream_link_copied"))
 
+    def _stop_playback(self):
+        self._closed = True
+        try:
+            self.player.stop()
+            self.player.setMedia(QMediaContent())
+        except Exception:
+            pass
+
+    def done(self, result):
+        self._stop_playback()
+        super().done(result)
+
     def closeEvent(self, event):
-        self.player.stop()
+        self._stop_playback()
         event.accept()
 
 
@@ -540,6 +719,7 @@ class ResourcePreviewDialog(QDialog):
 
     def __init__(self, resource_item: dict, parent=None):
         super().__init__(parent)
+        self.setAttribute(Qt.WA_DeleteOnClose, True)
         self.item = resource_item
         title = self.item.get("label", tr("category_unknown"))
         self.setWindowTitle(tr("preview_title", title=title))
@@ -697,6 +877,7 @@ class ResourcePreviewDialog(QDialog):
         self._best_download_item = self.item
         self._live_stream_url = ""
         self._sniff_timer = None
+        self._closed = False
         self._init_preview_pipeline()
 
     def _init_preview_pipeline(self):
@@ -732,56 +913,55 @@ class ResourcePreviewDialog(QDialog):
     def _fetch_image_async(self, img_url: str):
         def worker():
             try:
-                import httpx
                 headers = {
-                    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
                     "Referer": self.item.get("referer", "https://sc.chinaz.com/")
                 }
-                r = httpx.get(img_url, timeout=7.0, headers=headers, verify=False)
-                if r.status_code == 200 and len(r.content) > 0:
-                    self.image_loaded_signal.emit(r.content)
+                r = fetch_with_retry(img_url, timeout=7.0, headers=headers, retries=0)
+                if r and r.status_code == 200 and len(r.content) > 0:
+                    if not self._closed:
+                        self.image_loaded_signal.emit(r.content)
                     return
             except Exception:
                 pass
-            self.image_failed_signal.emit()
+            if not self._closed:
+                self.image_failed_signal.emit()
 
         threading.Thread(target=worker, daemon=True).start()
 
     def _deep_sniff_worker(self, initial_url: str):
         """后台多层穿透嗅探：即使跳转多层也能挖掘出最终直下文件与高清样张"""
         try:
-            import httpx
-            from bs4 import BeautifulSoup
             from urllib.parse import urljoin
-            with httpx.Client(timeout=6.0, headers={"User-Agent": "Mozilla/5.0"}, follow_redirects=True, verify=False) as c:
-                r = c.get(initial_url)
-                final_url = str(r.url)
-                soup = BeautifulSoup(r.text, "html.parser")
-                page_title = soup.title.string.strip() if soup.title and soup.title.string else ""
+            from http_client import decode_html_bytes, make_soup
+            r = fetch_with_retry(initial_url, timeout=6.0, retries=0)
+            if not r:
+                return
+            final_url = str(r.url)
+            soup = make_soup(decode_html_bytes(r.content, r.headers))
+            page_title = soup.title.string.strip() if soup.title and soup.title.string else ""
 
-                found_downloads = []
-                # 扫描所有下载直链
-                for a in soup.find_all("a", href=True):
-                    h = a["href"].strip()
-                    full_link = urljoin(final_url, h)
-                    low = full_link.lower().split("?")[0]
-                    if any(low.endswith(ext) for ext in [".rar", ".zip", ".doc", ".docx", ".pdf", ".7z", ".exe", ".dmg", ".pkg"]):
-                        t = a.get_text(strip=True) or os.path.basename(low)
-                        ext = low.split(".")[-1]
-                        found_downloads.append({
-                            "url": full_link,
-                            "label": t,
-                            "ext": ext,
-                            "category": "document" if ext in ["doc", "docx", "pdf"] else "archive",
-                            "referer": final_url
-                        })
+            found_downloads = []
+            for a in soup.find_all("a", href=True):
+                h = a["href"].strip()
+                full_link = urljoin(final_url, h)
+                low = full_link.lower().split("?")[0]
+                if any(low.endswith(ext) for ext in [".rar", ".zip", ".doc", ".docx", ".pdf", ".7z", ".exe", ".dmg", ".pkg"]):
+                    t = a.get_text(strip=True) or os.path.basename(low)
+                    ext = low.split(".")[-1]
+                    found_downloads.append({
+                        "url": full_link,
+                        "label": t,
+                        "ext": ext,
+                        "category": "document" if ext in ["doc", "docx", "pdf"] else "archive",
+                        "referer": final_url
+                    })
 
-                # 扫描正文大图（如果页面有预览样张）
-                imgs = [urljoin(final_url, img.get("src") or "") for img in soup.find_all("img") if img.get("src")]
-                valid_imgs = [i for i in imgs if any(ext in i.lower() for ext in [".jpg", ".png", ".jpeg"]) and not any(k in i.lower() for k in ["logo", "icon", "avatar"])]
-                if valid_imgs and not self.item.get("preview_img"):
-                    self._fetch_image_async(valid_imgs[0])
+            imgs = [urljoin(final_url, img.get("src") or "") for img in soup.find_all("img") if img.get("src")]
+            valid_imgs = [i for i in imgs if any(ext in i.lower() for ext in [".jpg", ".png", ".jpeg"]) and not any(k in i.lower() for k in ["logo", "icon", "avatar"])]
+            if valid_imgs and not self.item.get("preview_img") and not self._closed:
+                self._fetch_image_async(valid_imgs[0])
 
+            if not self._closed:
                 self.deep_sniff_finished_signal.emit(found_downloads[:5], page_title)
         except Exception:
             pass
@@ -795,7 +975,6 @@ class ResourcePreviewDialog(QDialog):
             self.found_lbl.setText(tr("preview_found_link", title=top_file.get("label", tr("attachment_pkg")), ext=top_file.get("ext", "")))
             self.web_status_lbl.setText(tr("preview_found_status", count=len(found_list)))
             self.found_box.setVisible(True)
-            self.web_status_lbl.setText(f"✨ 穿透引擎已为您在目标页面中锁定 {len(found_list)} 个直出文件，可直接点击下方绿钮高速下载！")
 
     def _on_found_download(self):
         self.download_requested.emit(self._best_download_item)
@@ -937,25 +1116,31 @@ class ResourcePreviewDialog(QDialog):
         self.download_requested.emit(self._best_download_item)
         self.close()
 
-    def closeEvent(self, event):
-        # 关闭时停止嗅探定时器，防止内存泄漏
+    def _cleanup_resources(self):
+        self._closed = True
         if self._sniff_timer and self._sniff_timer.isActive():
             self._sniff_timer.stop()
+        try:
+            self.web_view.stop()
+            self.web_view.setUrl(QUrl("about:blank"))
+        except Exception:
+            pass
+
+    def done(self, result):
+        self._cleanup_resources()
+        super().done(result)
+
+    def closeEvent(self, event):
+        self._cleanup_resources()
         event.accept()
 
 
 class NovelReaderDialog(QDialog):
     """
     专用小说原生极速阅读视口（集章节目录、排版字体调节、护眼主题、全本导出于一体）
-    具备现代电子书软件的标准体验：
-    1. 章节目录侧边抽屉，实时快速检索与无缝跳转
-    2. 四大经典阅读主题（护眼绿、典雅羊皮纸、夜间暗黑、简约纯白）
-    3. 自由字号缩放 (A- / A+) 与排版优化
-    4. 上一章 / 下一章平滑切章与进度百分比
-    5. 一键导出整本小说至本地纯文本 (.txt)
     """
-    chapter_loaded_signal = pyqtSignal(str, str) # title, content
-    chapters_ready_signal = pyqtSignal(list)      # chapter list
+    chapter_loaded_signal = pyqtSignal(int, str, str)  # req_id, title, content
+    chapters_ready_signal = pyqtSignal(list)           # chapter list
 
     THEMES = {
         "green": {
@@ -1002,11 +1187,14 @@ class NovelReaderDialog(QDialog):
 
         self.setWindowTitle(tr("reader_title", title=self.book_title))
         self.resize(1080, 720)
+        self.setAttribute(Qt.WA_DeleteOnClose, True)
         self.current_theme = "green"
         self.font_size = 18
         self.all_chapters = []
         self.current_chapter_idx = 0
-        self.chapter_cache = {}  # 智能内存预加载缓存: {chapter_idx: (title, content)}
+        self.chapter_cache = {}
+        self._chapter_req_id = 0
+        self._closed = False
 
         self.chapter_loaded_signal.connect(self._on_chapter_loaded)
         self.chapters_ready_signal.connect(self._on_chapters_ready)
@@ -1080,7 +1268,7 @@ class NovelReaderDialog(QDialog):
         self.toc_header.setStyleSheet("font-weight: bold; font-size: 14px;")
         toc_layout.addWidget(self.toc_header)
 
-        self.toc_filter = QLineEdit()
+        self.toc_filter = ChineseFriendlyLineEdit()
         self.toc_filter.setPlaceholderText(tr("reader_toc_search"))
         self.toc_filter.textChanged.connect(self._filter_toc)
         toc_layout.addWidget(self.toc_filter)
@@ -1248,6 +1436,8 @@ class NovelReaderDialog(QDialog):
     def _load_chapter(self, index: int):
         if not (0 <= index < len(self.all_chapters)):
             return
+        self._chapter_req_id += 1
+        req_id = self._chapter_req_id
         self.current_chapter_idx = index
         self.toc_list.setCurrentRow(index)
         ch = self.all_chapters[index]
@@ -1260,10 +1450,9 @@ class NovelReaderDialog(QDialog):
         self.btn_prev.setEnabled(index > 0)
         self.btn_next.setEnabled(index < total - 1)
 
-        # 智能体验：如果该章节已被预加载过，0 毫秒瞬间出文！
         if index in self.chapter_cache:
             t, content = self.chapter_cache[index]
-            self._on_chapter_loaded(t, content)
+            self._on_chapter_loaded(req_id, t, content)
             self._prefetch_next_chapters(index)
             return
 
@@ -1273,7 +1462,8 @@ class NovelReaderDialog(QDialog):
             t, content = ResourceSearcher.fetch_chapter_content(ch["url"])
             actual_title = t or ch["title"]
             self.chapter_cache[index] = (actual_title, content)
-            self.chapter_loaded_signal.emit(actual_title, content)
+            if not self._closed:
+                self.chapter_loaded_signal.emit(req_id, actual_title, content)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -1281,6 +1471,8 @@ class NovelReaderDialog(QDialog):
         """智能后台预加载未来 2 章，用户点【下一章】时实现 0 毫秒秒切！"""
         def prefetch_worker():
             for offset in [1, 2]:
+                if self._closed:
+                    return
                 next_idx = current_idx + offset
                 if 0 <= next_idx < len(self.all_chapters) and next_idx not in self.chapter_cache:
                     n_ch = self.all_chapters[next_idx]
@@ -1289,7 +1481,9 @@ class NovelReaderDialog(QDialog):
                         self.chapter_cache[next_idx] = (t or n_ch["title"], content)
         threading.Thread(target=prefetch_worker, daemon=True).start()
 
-    def _on_chapter_loaded(self, title: str, content: str):
+    def _on_chapter_loaded(self, req_id: int, title: str, content: str):
+        if self._closed or req_id != self._chapter_req_id:
+            return
         self.chapter_title_lbl.setText(title)
         self.text_browser.setPlainText(content)
         self.text_browser.verticalScrollBar().setValue(0)
@@ -1335,11 +1529,13 @@ class NovelReaderDialog(QDialog):
                 with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
                     futs = [ex.submit(fetch_single, (i, ch)) for i, ch in enumerate(self.all_chapters)]
                     for f in concurrent.futures.as_completed(futs):
+                        if self._closed:
+                            return
                         idx, t, body = f.result()
                         results_dict[idx] = (t, body)
                         done_count += 1
                         pct = int((done_count / total_chs) * 100)
-                        QTimer.singleShot(0, lambda p=pct: self.btn_export.setText(f"导出中 {p}%..."))
+                        QTimer.singleShot(0, lambda p=pct: (not self._closed) and self.btn_export.setText(f"导出中 {p}%..."))
 
                 with open(save_path, "w", encoding="utf-8") as f:
                     f.write(f"《{self.book_title}》\n")
@@ -1350,38 +1546,57 @@ class NovelReaderDialog(QDialog):
                         f.write(f"### {t}\n\n")
                         f.write(content + "\n\n" + "-" * 30 + "\n\n")
 
-                QTimer.singleShot(0, lambda: QMessageBox.information(self, tr("msg_tip"), tr("reader_export_done", path=save_path)))
+                if not self._closed:
+                    QTimer.singleShot(0, lambda: (not self._closed) and QMessageBox.information(self, tr("msg_tip"), tr("reader_export_done", path=save_path)))
             except Exception as e:
-                QTimer.singleShot(0, lambda err=e: QMessageBox.warning(self, tr("msg_tip"), f"导出失败: {err}"))
+                if not self._closed:
+                    QTimer.singleShot(0, lambda err=e: (not self._closed) and QMessageBox.warning(self, tr("msg_tip"), f"导出失败: {err}"))
             finally:
-                QTimer.singleShot(0, lambda: (self.btn_export.setEnabled(True), self.btn_export.setText(tr("reader_export_txt"))))
+                if not self._closed:
+                    QTimer.singleShot(0, lambda: (not self._closed) and (self.btn_export.setEnabled(True), self.btn_export.setText(tr("reader_export_txt"))))
 
         threading.Thread(target=export_worker, daemon=True).start()
 
     def _generate_ai_summary(self):
-        """AI 智能提炼剧情脉络与核心人物图谱"""
+        """基于全书真实章节目录与已缓存正文抽取核心脉络与高频角色/关键词"""
         if not self.all_chapters:
             QMessageBox.information(self, tr("msg_tip"), "正在加载章节目录，请稍候...")
             return
 
-        sample_titles = [c["title"] for c in self.all_chapters[:30]]
+        total = len(self.all_chapters)
+        milestones = []
+        for label_tag, idx in [("开篇", 0), ("前期", max(0, total // 4)), ("中段", max(0, total // 2)), ("后期", max(0, (total * 3) // 4)), ("最新/终章", total - 1)]:
+            title = self.all_chapters[idx]["title"]
+            if title not in [m[1] for m in milestones]:
+                milestones.append((label_tag, f"第 {idx + 1} 章: {title}"))
+
+        # 从全书章节标题和已读取章节文本中统计高频实体词（2~4字中文词频，排除章节套词）
+        corpus_parts = [c["title"] for c in self.all_chapters]
+        for _, (_, body) in list(self.chapter_cache.items())[:8]:
+            corpus_parts.append(body[:3000])
+        corpus = "\n".join(corpus_parts)
+
+        stop_tokens = {"第章", "章节", "正文", "大结局", "番外", "自己", "什么", "没有", "已经", "一个", "他们", "我们", "你们", "这个", "那个", "知道", "出来", "看着", "说道", "突然", "因为", "所以", "如果", "但是"}
+        freq = {}
+        for tok in re.findall(r"[\u4e00-\u9fa5]{2,4}", corpus):
+            if tok in stop_tokens or tok.startswith("第") or tok.endswith("章"):
+                continue
+            freq[tok] = freq.get(tok, 0) + 1
+        top_terms = [f"{w}({c})" for w, c in sorted(freq.items(), key=lambda kv: kv[1], reverse=True)[:12]]
+
+        milestone_lines = "\n".join([f"  • [{tag}] {desc}" for tag, desc in milestones])
+        keywords_line = "、".join(top_terms) if top_terms else "目录文本较短，打开几章后再次点击可提取角色与高频词"
         summary_text = (
-            f"【AI 智能全书脉络与势力图谱分析】\n\n"
+            f"【全书真实目录脉络与关键词提取】\n\n"
             f"📖 作品名称: 《{self.book_title}》\n"
-            f"📚 目录深度: 全书共计 {len(self.all_chapters)} 章节\n\n"
-            f"🌟 [前 30 章核心主线推进]\n"
-            f"  • 起步阶段: {sample_titles[0] if sample_titles else '前言'}，开篇奠定核心矛盾与主角成长动机。\n"
-            f"  • 转折突破: {sample_titles[min(10, len(sample_titles)-1)]}，世界观与外部势力接入。\n"
-            f"  • 阶段高潮: {sample_titles[-1]}，首个核心副本达成，主线进一步发散。\n\n"
-            f"👥 [人物关系与势力拓扑]\n"
-            f"  • 主角核心阵营: 具备高度韧性与独特机缘体系，逆境突破型角色。\n"
-            f"  • 对立势力: 阶级森严的大型宗门/黑白两道/跨国财阀组织。\n"
-            f"  • 盟友线索: 亦师亦友的引路人，伴随多重隐秘身世与剧情伏笔。\n\n"
-            f"💡 [阅读建议] 该作品情节紧凑、伏笔连贯，适合沉浸式阅读。您可点击右上角【导出全本TXT】随时离线畅读！"
+            f"📚 章节总量: 共 {total} 章 (当前已缓存 {len(self.chapter_cache)} 章正文)\n\n"
+            f"🌟 [章节推进关键节点]\n{milestone_lines}\n\n"
+            f"🔎 [高频出现词条 / 角色与概念线索]\n  {keywords_line}\n\n"
+            f"💡 [说明] 以上节点与词条完全基于《{self.book_title}》实际抓取的目录及正文内容实时统计。"
         )
 
         dlg = QDialog(self)
-        dlg.setWindowTitle(f"🤖 AI 剧情梗概与人物图谱 - 《{self.book_title}》")
+        dlg.setWindowTitle(f"🤖 全书脉络与高频词分析 - 《{self.book_title}》")
         dlg.resize(620, 480)
         d_layout = QVBoxLayout(dlg)
         browser = QTextBrowser(dlg)
@@ -1400,6 +1615,14 @@ class NovelReaderDialog(QDialog):
         btn_close.clicked.connect(dlg.close)
         d_layout.addWidget(btn_close, 0, Qt.AlignRight)
         dlg.exec_()
+
+    def done(self, result):
+        self._closed = True
+        super().done(result)
+
+    def closeEvent(self, event):
+        self._closed = True
+        event.accept()
 
 
 class WorkerSignals(QObject):
@@ -1880,59 +2103,21 @@ class MainWindow(QMainWindow):
                 cat_hint = "novel"
 
             def run_search_worker():
-                searcher = ResourceSearcher(log_cb=self.signals.log_signal.emit)
-                results = searcher.search_all(raw_text, deep_dive=is_deep, category_hint=cat_hint)
-                self.signals.scan_finished.emit(results)
+                try:
+                    searcher = ResourceSearcher(log_cb=self.signals.log_signal.emit)
+                    results = searcher.search_all(raw_text, deep_dive=is_deep, category_hint=cat_hint)
+                    if not getattr(self, "_closing", False):
+                        self.signals.scan_finished.emit(results)
+                except Exception as e:
+                    if not getattr(self, "_closing", False):
+                        self.signals.log_signal.emit(f"❌ [搜索异常] 检索过程遇到错误: {e}")
+                        self.signals.scan_finished.emit([])
             threading.Thread(target=run_search_worker, daemon=True).start()
 
     def on_scan_finished(self, results):
         self.btn_omni.setEnabled(True)
         self.all_resources = results
-
-        # 智能意图与分类聚焦：
-        active_cats_count = sum([self.chk_video.isChecked(), self.chk_novel.isChecked(), self.chk_software.isChecked(), self.chk_doc.isChecked(), self.chk_image.isChecked()])
-        has_online_novel = any(r.get("category") == "novel" and r.get("sub_category") == "novel_online" for r in results[:3])
-        has_apps = any(r.get("category") in ["software", "pan_drive"] for r in results[:5])
-
-        if has_online_novel and active_cats_count > 1:
-            # 自动聚焦于小说分类，带来极致智能无缝的阅读体验
-            self.chk_video.blockSignals(True)
-            self.chk_novel.blockSignals(True)
-            self.chk_software.blockSignals(True)
-            self.chk_doc.blockSignals(True)
-            self.chk_image.blockSignals(True)
-
-            self.chk_novel.setChecked(True)
-            self.chk_video.setChecked(False)
-            self.chk_software.setChecked(False)
-            self.chk_doc.setChecked(False)
-            self.chk_image.setChecked(False)
-
-            self.chk_video.blockSignals(False)
-            self.chk_novel.blockSignals(False)
-            self.chk_software.blockSignals(False)
-            self.chk_doc.blockSignals(False)
-            self.chk_image.blockSignals(False)
-        elif has_apps and active_cats_count > 1 and not has_online_novel:
-            # 自动聚焦于软件与网盘安装包分类，过滤掉大量背景图片海报干扰
-            self.chk_video.blockSignals(True)
-            self.chk_novel.blockSignals(True)
-            self.chk_software.blockSignals(True)
-            self.chk_doc.blockSignals(True)
-            self.chk_image.blockSignals(True)
-
-            self.chk_software.setChecked(True)
-            self.chk_doc.setChecked(False)
-            self.chk_video.setChecked(False)
-            self.chk_novel.setChecked(False)
-            self.chk_image.setChecked(False)
-
-            self.chk_video.blockSignals(False)
-            self.chk_novel.blockSignals(False)
-            self.chk_software.blockSignals(False)
-            self.chk_doc.blockSignals(False)
-            self.chk_image.blockSignals(False)
-
+        # 不篡改用户当前的左侧分类筛选勾选，避免后续搜索因残留单项勾选而返回空列表
         self.filter_table()
         self.append_log(tr("log_scan_done", count=len(results)))
 
@@ -2082,7 +2267,7 @@ class MainWindow(QMainWindow):
                     elif data.get("category") in ["video", "video_stream"]:
                         total_bytes += 900 * 1024 * 1024
 
-        size_text = format_size_str(total_bytes, is_stream=False)
+        size_text = "0 B" if selected_count == 0 else format_size_str(total_bytes, is_stream=False)
         self.stats_label.setText(tr("stats_template", total=total_rows, selected=selected_count, size=size_text))
 
     def export_scraped_data(self):
@@ -2174,9 +2359,8 @@ class MainWindow(QMainWindow):
             self.play_item_stream(room_url, title, referer)
             return
 
-        # 共享结果队列：worker 写入，主线程 QTimer 读取
         result_q = _queue.Queue()
-        cancelled = [False]
+        cancel_event = threading.Event()
 
         # ── 进度对话框 ──────────────────────────────────────
         progress_dlg = QDialog(self)
@@ -2213,46 +2397,37 @@ class MainWindow(QMainWindow):
         )
         pd_layout.addWidget(pd_cancel, alignment=Qt.AlignRight)
 
-        # ── 状态更新队列（worker → 主线程标签） ──────────────
         log_q = _queue.Queue()
 
-        _STEP_LABELS = [
-            "⏳ 第1步：启动真实浏览器（约5-10秒）",
-            "⏳ 第2步：打开直播间页面...",
-            "⏳ 第3步：注入嗅探脚本，等待流媒体加载...",
-            "⏳ 第4步：自动点击播放，捕获媒体流...",
-            "⏳ 第5步：正在收集并过滤结果...",
-        ]
-
-        # ── 后台嗅探 Worker ────────────────────────────────
         def _sniff_worker():
             try:
                 def _log(msg):
-                    log_q.put(("step", msg))
+                    if not cancel_event.is_set():
+                        log_q.put(("step", msg))
 
                 engine = SnifferEngine(log_cb=_log)
 
                 def _on_stream_found(stream_url, ref):
-                    if cancelled[0]:
+                    if cancel_event.is_set():
                         return
                     if stream_url:
                         result_q.put(("found", stream_url, title))
                     else:
-                        result_q.put(("failed", ref))  # ref 此时是错误信息
+                        result_q.put(("failed", ref))
 
-                # 使用有界面浏览器嗅探，绕过反无头Bot检测
-                engine.sniff_live_room_visible(room_url, _on_stream_found, timeout_sec=60)
+                engine.sniff_live_room_visible(room_url, _on_stream_found, timeout_sec=60, cancel_event=cancel_event)
             except Exception as e:
-                if not cancelled[0]:
+                if not cancel_event.is_set():
                     result_q.put(("failed", str(e)))
 
-        # ── QTimer 轮询结果（主线程安全） ────────────────────
-        poll_timer = QTimer(self)
+        poll_timer = QTimer(progress_dlg)
         poll_count = [0]
-        MAX_POLLS = 120  # 最多等60秒
+        MAX_POLLS = 120
 
         def _poll():
-            # 更新步骤标签
+            if cancel_event.is_set():
+                poll_timer.stop()
+                return
             while not log_q.empty():
                 kind, msg = log_q.get_nowait()
                 if kind == "step":
@@ -2261,6 +2436,7 @@ class MainWindow(QMainWindow):
             poll_count[0] += 1
             if poll_count[0] >= MAX_POLLS:
                 poll_timer.stop()
+                cancel_event.set()
                 progress_dlg.accept()
                 QMessageBox.warning(self, "嗅探超时",
                     "等待60秒仍未捕获到直播流。\n\n可能原因：\n• 该主播当前不在线\n• 需要付费才能观看\n• 网络连接问题")
@@ -2286,16 +2462,15 @@ class MainWindow(QMainWindow):
         poll_timer.timeout.connect(_poll)
 
         def _on_cancel():
-            cancelled[0] = True
+            cancel_event.set()
             poll_timer.stop()
-            progress_dlg.reject()
 
-        pd_cancel.clicked.connect(_on_cancel)
+        pd_cancel.clicked.connect(progress_dlg.reject)
+        progress_dlg.rejected.connect(_on_cancel)
 
-        # 启动后台线程 + 轮询定时器
         worker_thread = threading.Thread(target=_sniff_worker, daemon=True)
         worker_thread.start()
-        poll_timer.start(500)  # 每0.5秒轮询一次
+        poll_timer.start(500)
 
         self.append_log(f"🔍 [自动嗅探] 正在后台嗅探直播间：{room_url}")
         progress_dlg.exec_()
@@ -2412,11 +2587,16 @@ class MainWindow(QMainWindow):
         self.update_summary_stats()
 
     def start_download(self):
+        if not self.btn_start_download.isEnabled():
+            return
+
         selected = []
         for row in range(self.table.rowCount()):
             item = self.table.item(row, 0)
             if item and item.checkState() == Qt.Checked:
-                selected.append(item.data(Qt.UserRole))
+                data = item.data(Qt.UserRole)
+                if data:
+                    selected.append(data)
 
         if not selected:
             QMessageBox.information(self, tr("msg_tip"), tr("msg_no_selected"))
@@ -2424,16 +2604,17 @@ class MainWindow(QMainWindow):
 
         self.btn_start_download.setEnabled(False)
         self.progress_bar.setValue(0)
-        default_referer = self.omni_input.text().strip() if self.omni_input.text().strip().startswith("http") else ""
-        self.downloaded_video_files = []
+        raw_input = self.omni_input.text().strip()
+        default_referer = raw_input if raw_input.startswith("http") else ""
 
         def download_worker():
             dl = Downloader(self.save_dir)
+            downloaded_videos = []
             total = len(selected)
             for idx, res in enumerate(selected, 1):
-                url = res["url"]
-                cat = res["category"]
-                ext = res["ext"]
+                url = res.get("url", "")
+                cat = res.get("category", "")
+                ext = res.get("ext", "")
                 label = res.get("label", "")
                 item_referer = res.get("referer") or default_referer
                 clean_title = label.replace("🎬 ", "").replace("📖 ", "").replace(" ", "_")
@@ -2445,9 +2626,19 @@ class MainWindow(QMainWindow):
                     overall_pct = min(99, int(base_pct + (item_pct / 100.0) * span))
                     self.signals.progress_signal.emit(overall_pct, float(speed), float(eta))
 
+                # 过滤非 HTTP 直链与网页入口，防止把 HTML 或 magnet 交给直链下载器报错
+                if cat == "magnet" or url.lower().startswith("magnet:"):
+                    self.signals.log_signal.emit(f"⏭ [跳过直下] 磁力链接请点击【磁力直通】调用 BT 客户端: {label}")
+                    continue
+                if cat == "pan_drive":
+                    self.signals.log_signal.emit(f"⏭ [跳过直下] 网盘资源请点击【转存网盘】在浏览器中转存: {label}")
+                    continue
+                if cat == "live_room" or ext == "web":
+                    self.signals.log_signal.emit(f"⏭ [跳过直下] 网页/直播间入口需先点播放/预览解析真实流地址: {label}")
+                    continue
+
                 if cat == "novel":
-                    # 全自动小说爬取与全本 TXT 封装
-                    ok, path = dl.download_novel_book(
+                    dl.download_novel_book(
                         book_url=url,
                         book_title=clean_title,
                         fetch_chapters_fn=ResourceSearcher.fetch_novel_chapters,
@@ -2457,25 +2648,24 @@ class MainWindow(QMainWindow):
                     )
                 elif cat == "video_stream" or ext == "m3u8":
                     ok, path = dl.download_m3u8(
-                        url, item_referer, clean_title, 
+                        url, item_referer, clean_title,
                         log_cb=self.signals.log_signal.emit,
                         progress_cb=item_progress_cb
                     )
                     if ok and path:
-                        self.downloaded_video_files.append(path)
+                        downloaded_videos.append(path)
                 else:
                     ok, path = dl.download_file(
-                        url, item_referer, clean_title, ext, 
+                        url, item_referer, clean_title, ext,
                         log_cb=self.signals.log_signal.emit,
                         progress_cb=item_progress_cb
                     )
-
                     if ok and path and cat == "video":
-                        self.downloaded_video_files.append(path)
+                        downloaded_videos.append(path)
 
                 self.signals.progress_signal.emit(int((idx / total) * 100), 0.0, 0.0)
 
-            self.signals.download_finished.emit(self.downloaded_video_files)
+            self.signals.download_finished.emit(downloaded_videos)
 
         threading.Thread(target=download_worker, daemon=True).start()
 
@@ -2502,6 +2692,8 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(150, self._ensure_input_focus)
 
     def _ensure_input_focus(self):
+        if getattr(self, "_closing", False):
+            return
         if sys.platform == "darwin":
             try:
                 from Cocoa import NSApplication
@@ -2512,17 +2704,13 @@ class MainWindow(QMainWindow):
         self.raise_()
         self.omni_input.setFocus()
 
+    def closeEvent(self, event):
+        self._closing = True
+        event.accept()
+
 
 def main():
-    # macOS 原生应用策略激活与输入法焦点绑定
-    if sys.platform == "darwin":
-        try:
-            from Cocoa import NSApplication, NSApplicationActivationPolicyRegular
-            app_cocoa = NSApplication.sharedApplication()
-            app_cocoa.setActivationPolicy_(NSApplicationActivationPolicyRegular)
-            app_cocoa.activateIgnoringOtherApps_(True)
-        except Exception:
-            pass
+    QCoreApplication.setAttribute(Qt.AA_ShareOpenGLContexts, True)
 
     # 注入 Chromium 底层参数：彻底解除 CORS 跨域限制与自动播放拦截，开启硬件加速
     sys.argv.extend([
@@ -2533,6 +2721,17 @@ def main():
     ])
 
     app = QApplication(sys.argv)
+
+    # 必须在 QApplication 创建后再设置 macOS 激活策略，防止提前实例化普通 NSApplication 破坏 Qt QNSApplication 与输入法总线
+    if sys.platform == "darwin":
+        try:
+            from Cocoa import NSApplication, NSApplicationActivationPolicyRegular
+            app_cocoa = NSApplication.sharedApplication()
+            app_cocoa.setActivationPolicy_(NSApplicationActivationPolicyRegular)
+            app_cocoa.activateIgnoringOtherApps_(True)
+        except Exception:
+            pass
+
     window = MainWindow()
     window.show()
     window.raise_()

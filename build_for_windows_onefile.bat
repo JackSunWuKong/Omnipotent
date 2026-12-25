@@ -16,7 +16,15 @@ pyinstaller --noconfirm --onefile --windowed ^
     --add-data="resource_searcher.py;." ^
     --add-data="player_server.py;." ^
     --add-data="i18n.py;." ^
+    --add-data="http_client.py;." ^
+    --add-data="monkey_runtime.py;." ^
+    --add-data="bright_unlocker.py;." ^
+    --add-data="autonomous_agent.py;." ^
+    --add-data="semantic_reasoner.py;." ^
+    --add-data="stream_vision_analyzer.py;." ^
+    --add-data="play_engine.py;." ^
     --add-data="assets;assets" ^
+    --hidden-import="lxml" ^
     main_ui.py
 
 echo.
